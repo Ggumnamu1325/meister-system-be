@@ -27,16 +27,19 @@ async def transaction(conn, actor, action, year, ip_address, details):
             raise_on_error=True,
         )
         await conn.commit()
-    except IntegrityError as exc:
-        await conn.rollback()
-        if exc.args[0] == 1062:
+    except BaseException as exc:
+        try:
+            await conn.rollback()
+        except Exception:  # noqa: BLE001
+            conn.close()
+        if isinstance(exc, IntegrityError) and exc.args[0] == 1062:
             raise AppException(ErrorCode.CONFLICT, "학년도 또는 활성 연도가 중복됩니다.") from exc
         raise
-    except BaseException:
-        await conn.rollback()
-        raise
     finally:
-        await conn.autocommit(True)
+        try:
+            await conn.autocommit(True)
+        except Exception:  # noqa: BLE001
+            conn.close()
 
 
 async def lock_year(cur, year):
