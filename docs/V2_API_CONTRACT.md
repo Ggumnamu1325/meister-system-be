@@ -2864,6 +2864,19 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
 
 ## 6. 파트 C 엔드포인트 상세 명세
 
+### VOL-01~06 구현 계약 보충 (Part C / issue #10)
+
+- 입력·응답의 정식 필드는 DB/OpenAPI와 동일한 `title`, `estimated_hours`입니다. PATCH에서만 기존 `activity_name`, `expected_hours`를 호환 입력으로 받으며, 응답은 정식 이름을 사용합니다.
+- 성공 응답 DTO 전체 필드 및 필수 여부는 `openapi_v2.yaml`의 `PartCPlanView`, `PartCPlanList`, `PartCPlanDeleted`를 기준으로 합니다. 아래 JSON 예시는 일부 필드만 보여줍니다. 디스크 경로·원본 파일명·학생 이름은 응답하지 않습니다. `has_attachment`와 UUID 기반 논리 경로 `attachment_path`를 제공하며, 첨부는 기존 `POST /uploads/ticket`의 소유권 검사 및 60초 일회용 티켓으로만 다운로드합니다.
+- POST는 `multipart/form-data`이며 미정의 필드(학생 ID·학년도·상태·심사자·파일 경로 포함)를 거부합니다. 파일은 기존 `core/storage.py`로만 검증·저장합니다. 실패한 생성의 파일은 코어 삭제 함수로 정리합니다. 첨부는 공통 업로드와 동일한 Redis 키로 10회/분·100회/일·500MB/일 쿼터를 원자적으로 소비하며, Redis 장애 시 저장을 중단하고 파일을 정리합니다.
+- PATCH 수정/심사 JSON의 `version`, DELETE 쿼리의 `version`은 필수입니다. 갱신 시 버전을 증가시키고 오래된 버전은 `409 OPTIMISTIC_LOCK_CONFLICT`로 거부합니다.
+- SUBMITTED/REJECTED 건만 수정·취소할 수 있습니다. 반려 건 수정은 SUBMITTED로 재제출되며 이전 심사 정보는 초기화됩니다. 심사는 SUBMITTED에서만 가능합니다. 승인되거나 실적이 연결된 건은 삭제할 수 없습니다(`409 CONFLICT`).
+- 수정은 작성 학생만, 삭제는 작성 학생 또는 관리자만 가능합니다. 심사는 해당 학년도의 담당 정담임/부담임 또는 관리자만 가능합니다. 학생·교사의 목록과 상세에 소유권·학급 격리를 적용합니다.
+- 쓰기는 ACTIVE 학년도에서만 허용하고, 새 계획서는 해당 학년도(3월 1일~다음 해 2월 말)의 재학 학생에게만 생성합니다. 종료·보존 학년도 및 졸업·전출·휴학 등 비재학 학생은 조회만 허용합니다. 응답 시각은 UTC DB 세션 값을 KST로 변환합니다.
+- 예정 시간은 양수 Decimal이며 0.5시간 단위입니다. 단일 날짜는 평일 2h/주말 8h, 휴일·수업 없음·특별 사유가 있으면 8h 이내입니다. 다일 계획은 일별 상한의 합을 예정 시간의 상한으로 사용합니다. 교내 도우미는 INSCHOOL만 허용하고 한 계획의 예정 시간도 20h를 넘을 수 없습니다.
+- 계획 승인은 실적 시간 확정이 아닙니다. 여러 실적을 합친 일일 상한·도우미 학기당 20h·징계 제외·85h 누적은 후속 VOL-07~23 실적 등록/승인 단계에서 검증해야 합니다.
+- 조회와 변경 모두 감사 로그를 기록하며 변경과 동일 트랜잭션으로 묶습니다. 감사 기록 실패는 `500 INTERNAL_SERVER_ERROR`로 중단·롤백합니다. Redis 장애는 기존 인증 코어가 `503`으로 차단합니다.
+
 ### [VOL-01] 비포털 개인 봉사활동 사전 계획서 제출
 - **Method & Path**: `POST /api/v2/volunteer/plans`
 - **인가(RBAC)**: 학생 본인 (`role == "student"`)
@@ -2934,11 +2947,11 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
         {
           "plan_id": 12,
           "student_id": 101,
-          "activity_name": "동백섬 환경정화 및 생태보호",
+          "title": "동백섬 환경정화 및 생태보호",
           "organization": "해운대구 자원봉사센터",
           "start_date": "2026-05-15",
           "end_date": "2026-05-15",
-          "expected_hours": 4.0,
+          "estimated_hours": 4.0,
           "is_holiday": true,
           "status": "APPROVED",
           "created_at": "2026-05-01T09:00:00+09:00"
@@ -2974,13 +2987,11 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
     "data": {
       "plan_id": 12,
       "student_id": 101,
-      "student_name": "홍길동",
-      "activity_name": "동백섬 환경정화 및 생태보호",
+      "title": "동백섬 환경정화 및 생태보호",
       "organization": "해운대구 자원봉사센터",
-      "location": "부산 해운대구 동백로 일대",
       "start_date": "2026-05-15",
       "end_date": "2026-05-15",
-      "expected_hours": 4.0,
+      "estimated_hours": 4.0,
       "is_holiday": true,
       "plan_content": "해안가 쓰레기 수거 및 해양 생태계 보존 캠페인 참여",
       "status": "APPROVED",
@@ -3008,10 +3019,12 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
   ```json
   {
     "type": "object",
+    "required": ["version"],
     "properties": {
-      "activity_name": { "type": "string" },
+      "version": { "type": "integer", "minimum": 1 },
+      "title": { "type": "string" },
       "organization": { "type": "string" },
-      "expected_hours": { "type": "number" },
+      "estimated_hours": { "type": "number" },
       "plan_content": { "type": "string" }
     }
   }
@@ -3019,8 +3032,9 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
 - **Request Body Example**:
   ```json
   {
-    "activity_name": "동백섬 및 송정해수욕장 환경정화",
-    "expected_hours": 4.0,
+    "version": 1,
+    "title": "동백섬 및 송정해수욕장 환경정화",
+    "estimated_hours": 4.0,
     "plan_content": "활동 구역 추가 및 세부 계획 보완"
   }
   ```
@@ -3033,7 +3047,7 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
     "data": {
       "plan_id": 12,
       "status": "SUBMITTED",
-      "expected_hours": 4.0,
+      "estimated_hours": 4.0,
       "updated_at": "2026-05-03T10:00:00+09:00"
     },
     "metadata": null,
@@ -3097,7 +3111,6 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
     "data": {
       "plan_id": 101,
       "status": "APPROVED",
-      "reviewer_name": "김교사",
       "reviewed_at": "2026-11-16T13:35:00+09:00",
       "version": 2
     },
@@ -4287,9 +4300,9 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
 - [ ] **C-1. 신규 봉사시간 데이터베이스 스키마 생성 및 마이그레이션**:
   - [ ] `volunteer_plans` (비포털 사전 계획서) 테이블 DDL 실행 및 인덱스 설정
   - [ ] `volunteer_records` (봉사 실적 원장) 테이블 DDL 실행 및 인덱스 설정
-- [ ] **C-2. 비포털 사전 계획서 라이프사이클 엔진 구현**:
-  - [ ] 계획서 제출(`POST /plans`), 대기 건 수정/취소(`PATCH`, `DELETE`) 구현
-  - [ ] 교사 계획서 심사(`PATCH /plans/{id}/review`) 및 낙관적 락 가드 구현
+- [x] **C-2. 비포털 사전 계획서 라이프사이클 엔진 구현**:
+  - [x] 계획서 제출(`POST /plans`), 대기·반려 건 수정/취소(`PATCH`, `DELETE`) 구현
+  - [x] 교사 계획서 심사(`PATCH /plans/{id}/review`) 및 낙관적 락 가드 구현
 - [ ] **C-3. 비즈니스 상한 검증 엔진 (`VolunteerValidator`) 구축**:
   - [ ] 평일 기본 2시간 초과 시 `special_reason` 또는 `has_no_classes=true` 필수 검증
   - [ ] 휴일 8시간 초과 차단 검증

@@ -499,3 +499,27 @@ def test_utc_database_timestamps_convert_to_kst():
     # core/database.py 세션은 UTC이며 DATETIME 값에는 tzinfo가 없습니다.
     converted = PlanView.normalize_kst(datetime(2026, 12, 14, 0, 0))
     assert converted.isoformat() == "2026-12-14T09:00:00+09:00"
+
+
+def test_part_c_openapi_contract_matches_implemented_operations():
+    from pathlib import Path
+
+    import yaml
+
+    contract = yaml.safe_load(Path("docs/openapi_v2.yaml").read_text())
+    runtime = app.openapi()
+    schemas = contract["components"]["schemas"]
+    for path, methods in (
+        ("/volunteer/plans", ("post", "get")),
+        ("/volunteer/plans/{plan_id}", ("get", "patch", "delete")),
+        ("/volunteer/plans/{plan_id}/review", ("patch",)),
+    ):
+        for method in methods:
+            assert method in contract["paths"][path]
+            assert method in runtime["paths"]["/api/v2" + path]
+    for name in ("PartCPlanCreate", "PartCPlanUpdate", "PartCPlanReview"):
+        assert schemas[name]["additionalProperties"] is False
+    assert "version" in schemas["PartCPlanUpdate"]["required"]
+    assert "version" in schemas["PartCPlanReview"]["required"]
+    assert "DISCIPLINARY" not in schemas["PartCPlanCreate"]["properties"]["category"]["enum"]
+    assert "attachment_path" in schemas["PartCPlanView"]["properties"]
