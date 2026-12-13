@@ -5,7 +5,7 @@ from pydantic import Field, field_serializer, model_validator
 
 from schemas.common import StrictBaseModel
 
-Year = Annotated[int, Field(ge=1000, le=9999)]
+Year = Annotated[int, Field(ge=1000, le=9998)]
 Grade = Annotated[int, Field(ge=1, le=3)]
 Percent = Annotated[Decimal, Field(ge=0, le=100, decimal_places=2)]
 
