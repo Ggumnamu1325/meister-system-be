@@ -7,6 +7,7 @@ from pydantic import ValidationError
 
 from core.authorization import get_current_user
 from core.database import get_db, get_redis
+from core.exceptions import RedisUnavailableError
 from main import app
 from schemas.years import ChangeYear, NewYear
 from services import years
@@ -42,6 +43,16 @@ async def test_year_validation(client, monkeypatch):
 def test_year_patch_has_response_schema():
     operation = app.openapi()["paths"]["/api/v2/years/{year}"]["patch"]
     assert operation["responses"]["200"]["content"]["application/json"]["schema"]
+
+
+@pytest.mark.security
+async def test_year_rate_limit_failure_is_closed(client, monkeypatch):
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: SimpleNamespace(role="admin", uuid="test"))
+    check = AsyncMock(side_effect=RedisUnavailableError())
+    monkeypatch.setattr("routers.years.check_rate_limit", check)
+    response = await client.get("/api/v2/years")
+    assert response.status_code == 503
+    check.assert_awaited_once()
 
 
 @pytest.mark.security
