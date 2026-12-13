@@ -95,9 +95,15 @@ async def save_thresholds(conn, actor, body, ip_address):
         year_id = await lock_year(cur, body.year)
         await cur.execute("SELECT area_id,grade FROM certification_areas WHERE year_id=%s FOR UPDATE", (year_id,))
         areas = {r["area_id"]: r["grade"] for r in await cur.fetchall()}
-        for (area, grade), levels in grouped.items():
+        for index, ((area, grade), levels) in enumerate(grouped.items()):
             if areas.get(area) not in (0, grade):
                 raise AppException(ErrorCode.VALIDATION_ERROR, "해당 연도·학년의 영역이 아닙니다.")
+            await cur.execute(
+                """SELECT s_threshold_pct,a_threshold_pct,b_threshold_pct,s_min_score,a_min_score,b_min_score
+                FROM area_grade_thresholds WHERE year_id=%s AND grade=%s AND area_id=%s FOR UPDATE""",
+                (year_id, grade, area),
+            )
+            details["areas"][index]["previous"] = await cur.fetchone()
             cuts = (levels["S"], levels["A"], levels["B"])
             await cur.execute(
                 """INSERT INTO area_grade_thresholds
@@ -119,6 +125,14 @@ async def remove_threshold(conn, actor, year, grade, area_id, ip_address):
     details = {"year": year, "grade": grade, "area_id": area_id}
     async with transaction(conn, actor, "DELETE_THRESHOLD", year, ip_address, details) as cur:
         year_id = await lock_year(cur, year)
+        await cur.execute(
+            """SELECT s_threshold_pct,a_threshold_pct,b_threshold_pct,s_min_score,a_min_score,b_min_score
+            FROM area_grade_thresholds WHERE year_id=%s AND grade=%s AND area_id=%s FOR UPDATE""",
+            (year_id, grade, area_id),
+        )
+        details["previous"] = await cur.fetchone()
+        if not details["previous"]:
+            raise AppException(ErrorCode.NOT_FOUND)
         await cur.execute(
             "DELETE FROM area_grade_thresholds WHERE year_id=%s AND grade=%s AND area_id=%s", (year_id, grade, area_id)
         )

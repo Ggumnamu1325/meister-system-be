@@ -11,7 +11,7 @@ from core.database import get_db, get_redis
 from core.exceptions import RedisUnavailableError
 from main import app
 from schemas.thresholds import ThresholdBatch
-from services.thresholds import transaction
+from services.thresholds import save_thresholds, transaction
 
 
 @pytest.fixture
@@ -98,3 +98,27 @@ async def test_cancelled_transaction_closes_unusable_connection():
         async with transaction(conn, None, "SET_THRESHOLDS", 2026, "127.0.0.1", {}):
             raise asyncio.CancelledError()
     assert conn.close.call_count >= 1
+
+
+@pytest.mark.security
+async def test_threshold_audit_captures_previous_and_new_values(monkeypatch):
+    conn = MagicMock()
+    conn.autocommit, conn.commit, conn.rollback = AsyncMock(), AsyncMock(), AsyncMock()
+    cur = MagicMock()
+    cur.execute = AsyncMock()
+    previous = {"s_threshold_pct": 90, "a_threshold_pct": 80, "b_threshold_pct": 70}
+    cur.fetchone = AsyncMock(side_effect=[{"year_id": 1, "status": "ACTIVE"}, previous])
+    cur.fetchall = AsyncMock(return_value=[{"area_id": 1, "grade": 0}])
+    conn.cursor.return_value.__aenter__ = AsyncMock(return_value=cur)
+    conn.cursor.return_value.__aexit__ = AsyncMock(return_value=False)
+    audit = AsyncMock()
+    monkeypatch.setattr("services.thresholds.record_audit_log", audit)
+    body = ThresholdBatch(
+        year=2026,
+        thresholds=[{"area_id": 1, "grade": 2, "s_threshold_pct": 95, "a_threshold_pct": 85, "b_threshold_pct": 70}],
+    )
+    await save_thresholds(conn, SimpleNamespace(uuid="user", role="admin"), body, "127.0.0.1")
+    record = audit.await_args.kwargs["details"]["areas"][0]
+    assert record["previous"] == previous
+    assert record["A"] == "85"
+    conn.commit.assert_awaited_once()
