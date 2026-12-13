@@ -3763,6 +3763,10 @@ paths:
         '401': {description: 로그인 필요}
         '403': {description: 관리자 권한 필요}
         '404': {description: 급간 또는 학년도 없음}
+        '429':
+          $ref: '#/components/responses/RateLimitExceeded'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /criteria/grade-thresholds:
     get:
       tags: *id005
@@ -3779,6 +3783,8 @@ paths:
               schema: *id006
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimitExceeded'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
     put:
@@ -3830,6 +3836,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimitExceeded'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
   /volunteer/plans:
