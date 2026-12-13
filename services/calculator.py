@@ -943,23 +943,23 @@ async def copy_criteria_from_year(
     await conn.autocommit(False)
     try:
         async with conn.cursor(**cursor_kwargs) as cur:
-            await cur.execute(
-                "SELECT year_id, status FROM academic_years WHERE year = %s LIMIT 1 FOR UPDATE",
-                (source_year,),
-            )
-            src_row = await cur.fetchone()
-            if not src_row:
-                raise AppException(ErrorCode.NOT_FOUND, f"원본 학년도({source_year})를 찾을 수 없습니다.")
-            src_year_id = int(src_row["year_id"])
-
-            # DATA-01: 동시 복제 레이스 컨디션 방지를 위해 대상 학년도 행을 FOR UPDATE로 잠금
-            await cur.execute(
-                "SELECT year_id, status FROM academic_years WHERE year = %s LIMIT 1 FOR UPDATE",
-                (target_year,),
-            )
-            tgt_row = await cur.fetchone()
-            if not tgt_row:
-                raise AppException(ErrorCode.NOT_FOUND, f"대상 학년도({target_year})를 찾을 수 없습니다.")
+            # 항상 연도 오름차순으로 잠가 반대 방향 복제의 데드락을 방지한다.
+            locked = {}
+            for year in sorted((source_year, target_year)):
+                if year == source_year:
+                    await cur.execute(
+                        "SELECT year_id, status FROM academic_years WHERE year = %s LIMIT 1 FOR SHARE", (year,)
+                    )
+                else:
+                    await cur.execute(
+                        "SELECT year_id, status FROM academic_years WHERE year = %s LIMIT 1 FOR UPDATE", (year,)
+                    )
+                row = await cur.fetchone()
+                if not row:
+                    raise AppException(ErrorCode.NOT_FOUND, f"학년도({year})를 찾을 수 없습니다.")
+                locked[year] = row
+            src_year_id = int(locked[source_year]["year_id"])
+            tgt_row = locked[target_year]
             if tgt_row["status"] == "CLOSED":
                 raise AppException(ErrorCode.INACTIVE_YEAR)
             tgt_year_id = int(tgt_row["year_id"])
@@ -1232,7 +1232,7 @@ async def copy_criteria_from_year(
                                   target_type="academic_years", target_id=tgt_year_id,
                                   details={"source_year": source_year}, raise_on_error=True)
         await conn.commit()
-    except Exception:
+    except BaseException:
         await conn.rollback()
         raise
     finally:
