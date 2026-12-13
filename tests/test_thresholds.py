@@ -7,6 +7,7 @@ from pydantic import ValidationError
 
 from core.authorization import get_current_user
 from core.database import get_db, get_redis
+from core.exceptions import RedisUnavailableError
 from main import app
 from schemas.thresholds import ThresholdBatch
 from services.thresholds import transaction
@@ -57,6 +58,16 @@ def test_mutation_response_schemas():
         ("/api/v2/criteria/grade-thresholds/{area_id}", "delete"),
     ]:
         assert paths[path][method]["responses"]["200"]["content"]["application/json"]["schema"]
+
+
+@pytest.mark.security
+async def test_threshold_rate_limit_failure_is_closed(client, monkeypatch):
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: SimpleNamespace(role="admin", uuid="test"))
+    check = AsyncMock(side_effect=RedisUnavailableError())
+    monkeypatch.setattr("routers.thresholds.check_rate_limit", check)
+    response = await client.get("/api/v2/criteria/grade-thresholds")
+    assert response.status_code == 503
+    check.assert_awaited_once()
 
 
 @pytest.mark.security
