@@ -812,3 +812,12 @@ async def test_grace_review_and_admin_cleanup_of_graduated_plan(client, db_state
     r = await client.delete(f"{BASE}/{pid}?version=2", headers=headers(db_state, "admin01"))
     assert r.status_code == 200, r.text
     assert db_state.volunteer_plans[0]["is_deleted"] is True
+
+
+async def test_hours_response_is_json_number(client, db_state):
+    r = await client.post(BASE, headers=headers(db_state), data=form(estimated_hours="1.5"))
+    assert r.status_code == 201, r.text
+    assert isinstance(r.json()["data"]["estimated_hours"], (int, float))
+    assert r.json()["data"]["estimated_hours"] == 1.5
+    generated = app.openapi()["components"]["schemas"]["PlanView"]["properties"]["estimated_hours"]
+    assert generated["type"] == "number"

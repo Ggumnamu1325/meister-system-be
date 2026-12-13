@@ -5,7 +5,7 @@ from decimal import Decimal
 from typing import Annotated, Literal
 
 from fastapi import UploadFile
-from pydantic import AliasChoices, Field, StringConstraints, field_validator, model_validator
+from pydantic import AliasChoices, Field, StringConstraints, field_serializer, field_validator, model_validator
 
 from schemas.common import KST, StrictBaseModel
 
@@ -93,6 +93,11 @@ class PlanView(StrictBaseModel):
     version: int
     created_at: datetime
     updated_at: datetime
+
+    @field_serializer("estimated_hours", when_used="json", return_type=float)
+    def json_hours(self, value: Decimal) -> float:
+        # 계산은 Decimal로 유지합니다. 검증된 0.5시간 단위는 이진수로 정확히 표현됩니다.
+        return float(value)
 
     @field_validator("created_at", "updated_at", "reviewed_at")
     @classmethod
