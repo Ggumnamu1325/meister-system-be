@@ -1,3 +1,4 @@
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -69,3 +70,14 @@ async def test_failed_audit_rolls_back(monkeypatch):
     assert audit.await_args.kwargs["target_id"] == 2027
     assert audit.await_args.kwargs["ip_address"] == "127.0.0.1"
     assert audit.await_args.kwargs["details"] == {"year": 2027, "status": "GRACE_PERIOD"}
+
+
+@pytest.mark.security
+async def test_cancelled_transaction_closes_unusable_connection():
+    conn = MagicMock()
+    conn.autocommit = AsyncMock(side_effect=[None, RuntimeError("closed")])
+    conn.rollback = AsyncMock(side_effect=RuntimeError("closed"))
+    with pytest.raises(asyncio.CancelledError):
+        async with years.transaction(conn, None, "CREATE_YEAR", 2027, "127.0.0.1", {}):
+            raise asyncio.CancelledError()
+    assert conn.close.call_count >= 1
