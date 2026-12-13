@@ -204,9 +204,12 @@ async def lock_mutation_scope(conn: Any, actor: Actor, visible: dict, *, review:
         student = await cur.fetchone()
         if student is None:
             raise AppException(ErrorCode.NOT_FOUND)
+        eligible_records = {"ACTIVE", "RETAINED", "TRANSFERRED_IN"}
+        if review and year["status"] == "GRACE_PERIOD":
+            eligible_records.add("PROMOTED")
         if not (delete and actor.role == "admin") and (
             student["enrollment_status"] not in {"ENROLLED", "RETAINED"}
-            or student["record_status"] not in {"ACTIVE", "RETAINED", "TRANSFERRED_IN"}
+            or student["record_status"] not in eligible_records
         ):
             raise AppException(ErrorCode.FORBIDDEN)
         if actor.role == "teacher":

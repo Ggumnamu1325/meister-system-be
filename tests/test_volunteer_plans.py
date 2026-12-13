@@ -892,3 +892,48 @@ async def test_uncertain_commit_preserves_attachment_and_quota(
     assert len([p for p in tmp_path.rglob("*") if p.is_file()]) == 1
     uid = next(u["uuid"] for u in db_state.users if u["id"] == "student21")
     assert int(await raw_redis.get("quota:upload:bytes:" + uid)) == len(b"safe plan")
+
+
+@pytest.mark.security
+@pytest.mark.parametrize(
+    "enrollment,assignment_active,expected",
+    [
+        ("ENROLLED", True, 200),
+        ("TRANSFERRED_OUT", True, 403),
+        ("ENROLLED", False, 404),
+    ],
+)
+async def test_promoted_previous_year_grace_review(client, db_state, enrollment, assignment_active, expected):
+    pid = (await client.post(BASE, headers=headers(db_state), data=form())).json()["data"]["plan_id"]
+    db_state.academic_years[0].update(status="GRACE_PERIOD", is_activated=False)
+    db_state.student_academic_records[0]["record_status"] = "PROMOTED"
+    db_state.students[0]["enrollment_status"] = enrollment
+    db_state.teacher_yearly_assignments[0]["is_active"] = assignment_active
+    db_state.academic_years.append({"year_id": 3, "year": 2027, "status": "ACTIVE", "is_activated": True})
+    db_state.student_academic_records.append(
+        {
+            "record_id": 3,
+            "student_id": 101,
+            "year_id": 3,
+            "grade": 3,
+            "class": 1,
+            "number": 5,
+            "record_status": "ACTIVE",
+        }
+    )
+    db_state.teacher_yearly_assignments.append(
+        {
+            "assignment_id": 2,
+            "teacher_id": 11,
+            "year_id": 3,
+            "position": "정담임",
+            "grade": 3,
+            "class": 1,
+            "is_active": True,
+        }
+    )
+    r = await client.patch(
+        f"{BASE}/{pid}/review", headers=headers(db_state, "homeroom21"), json={"status": "APPROVED", "version": 1}
+    )
+    assert r.status_code == expected, r.text
+    assert db_state.volunteer_plans[0]["version"] == (2 if expected == 200 else 1)
