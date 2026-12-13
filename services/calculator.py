@@ -473,7 +473,7 @@ def calculate_area_grade(
     thresholds: dict[str, Any] | None = None,
 ) -> str:
     """
-    `area_grade_thresholds` 기반 동적 S/A/B 등급 판정 (미지정 시 90/80/70 기본값 폴백).
+    `area_grade_thresholds` 기반 동적 S/A/B 등급 판정.
     선택적 `s_min_score`/`a_min_score`/`b_min_score`가 존재하면 비율과 절대점수를 동시 검증합니다.
     """
     score_d = to_decimal(score)
@@ -484,9 +484,16 @@ def calculate_area_grade(
     pct = (score_d / max_d) * _HUNDRED
 
     t = thresholds or {}
-    s_pct = to_decimal(t.get("s_threshold_pct"), "90")
-    a_pct = to_decimal(t.get("a_threshold_pct"), "80")
-    b_pct = to_decimal(t.get("b_threshold_pct"), "70")
+    if any(t.get(key) is None for key in ("s_threshold_pct", "a_threshold_pct", "b_threshold_pct")):
+        raise AppException(ErrorCode.CONFLICT, "영역별 등급 급간 설정이 누락되었습니다.")
+    try:
+        s_pct = Decimal(str(t["s_threshold_pct"]))
+        a_pct = Decimal(str(t["a_threshold_pct"]))
+        b_pct = Decimal(str(t["b_threshold_pct"]))
+        if not all(x.is_finite() for x in (s_pct, a_pct, b_pct)) or not 0 <= b_pct < a_pct < s_pct <= 100:
+            raise ValueError
+    except (InvalidOperation, ValueError, TypeError) as exc:
+        raise AppException(ErrorCode.CONFLICT, "영역별 등급 급간 설정이 올바르지 않습니다.") from exc
 
     s_min = to_decimal(t["s_min_score"]) if t.get("s_min_score") is not None else None
     a_min = to_decimal(t["a_min_score"]) if t.get("a_min_score") is not None else None

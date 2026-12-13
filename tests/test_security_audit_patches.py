@@ -589,7 +589,7 @@ def test_vuln11_calculator_fail_closed_negative_count_and_3year_cumulative_cap()
     ) == 15.0
 
     # 3년 누적 상한: 학년별 max_score_per_grade=20 적용 후 3년 누적 item_max_score=50 적용
-    areas = [{"area_id": 1, "name": "전공역량", "max_score": 100}]
+    areas = [{"area_id": 1, "name": "전공역량", "max_score": 100, "thresholds": {"s_threshold_pct": 90, "a_threshold_pct": 80, "b_threshold_pct": 70}}]
     subs = [
         {"area_id": 1, "item_id": 10, "activity_year_id": 1, "status_code": 3, "granted_score": 30, "max_score_per_grade": 20, "item_max_score": 50},
         {"area_id": 1, "item_id": 10, "activity_year_id": 2, "status_code": 3, "granted_score": 30, "max_score_per_grade": 20, "item_max_score": 50},
