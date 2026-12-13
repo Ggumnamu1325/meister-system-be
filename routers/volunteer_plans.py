@@ -1,0 +1,108 @@
+"""Part C 봉사 사전 계획서 HTTP/RBAC 계층."""
+
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, Form, Path, Query
+
+from core.authorization import Actor, authorize_student_access, require_roles
+from core.circuit_breaker import StrictRedisWrapper
+from core.database import get_db, get_redis
+from core.pagination import PaginationParams, build_page_metadata
+from schemas.common import SrFormat
+from schemas.volunteer_plans import (
+    PlanCreate,
+    PlanDeleted,
+    PlanList,
+    PlanReview,
+    PlanStatus,
+    PlanUpdate,
+    PlanView,
+)
+from services import volunteer_plans as service
+
+volunteer_plans_router = APIRouter(prefix="/volunteer/plans", tags=["Part C - Volunteer & Points"])
+Db = Annotated[Any, Depends(get_db)]
+Redis = Annotated[StrictRedisWrapper, Depends(get_redis)]
+PlanId = Annotated[int, Path(ge=1, le=2147483647)]
+
+
+async def _authorize(conn: Any, actor: Actor, plan_id: int) -> None:
+    row = await service.authorize_plan(conn, actor, plan_id)
+    await authorize_student_access(actor, row["student_id"], conn, year_id=row["year_id"])
+
+
+@volunteer_plans_router.post("", status_code=201, response_model=SrFormat[PlanView])
+async def create_plan(
+    actor: Annotated[Actor, Depends(require_roles("student"))],
+    conn: Db,
+    redis: Redis,
+    payload: Annotated[PlanCreate, Form(media_type="multipart/form-data")],
+) -> SrFormat[PlanView]:
+    data = await service.create_plan(conn, actor, payload, redis)
+    return SrFormat[PlanView].ok(data=data, status_code=201, message="봉사활동 사전 계획서가 제출되었습니다.")
+
+
+@volunteer_plans_router.get("", response_model=SrFormat[PlanList])
+async def list_plans(
+    actor: Annotated[Actor, Depends(require_roles("student", "teacher", "admin"))],
+    conn: Db,
+    redis: Redis,
+    student_id: Annotated[int | None, Query(ge=1, le=2147483647)] = None,
+    status: Annotated[PlanStatus | None, Query()] = None,
+    year: Annotated[int | None, Query(ge=1900, le=9998)] = None,
+    page: Annotated[int, Query(ge=1, le=10000)] = 1,
+    size: Annotated[int, Query(ge=1, le=100)] = 20,
+) -> SrFormat[PlanList]:
+    paging = PaginationParams(page=page, size=size)
+    data = await service.list_plans(conn, actor, paging, student_id=student_id, status=status, year=year)
+    return SrFormat[PlanList].ok(data=data, metadata=build_page_metadata(page, size, data.total))
+
+
+@volunteer_plans_router.get("/{plan_id}", response_model=SrFormat[PlanView])
+async def get_plan(
+    plan_id: PlanId,
+    actor: Annotated[Actor, Depends(require_roles("student", "teacher", "admin"))],
+    conn: Db,
+    redis: Redis,
+) -> SrFormat[PlanView]:
+    await _authorize(conn, actor, plan_id)
+    return SrFormat[PlanView].ok(data=await service.get_plan(conn, actor, plan_id))
+
+
+@volunteer_plans_router.patch("/{plan_id}", response_model=SrFormat[PlanView])
+async def update_plan(
+    plan_id: PlanId,
+    payload: PlanUpdate,
+    actor: Annotated[Actor, Depends(require_roles("student"))],
+    conn: Db,
+    redis: Redis,
+) -> SrFormat[PlanView]:
+    await _authorize(conn, actor, plan_id)
+    data = await service.mutate_plan(conn, actor, plan_id, version=payload.version, update=payload)
+    return SrFormat[PlanView].ok(data=data, message="사전 계획서가 수정되었습니다.")
+
+
+@volunteer_plans_router.delete("/{plan_id}", response_model=SrFormat[PlanDeleted])
+async def delete_plan(
+    plan_id: PlanId,
+    actor: Annotated[Actor, Depends(require_roles("student", "admin"))],
+    conn: Db,
+    redis: Redis,
+    version: Annotated[int, Query(ge=1, le=2147483647)],
+) -> SrFormat[PlanDeleted]:
+    await _authorize(conn, actor, plan_id)
+    data = await service.mutate_plan(conn, actor, plan_id, version=version, delete=True)
+    return SrFormat[PlanDeleted].ok(data=data, message="사전 계획서가 취소/삭제되었습니다.")
+
+
+@volunteer_plans_router.patch("/{plan_id}/review", response_model=SrFormat[PlanView])
+async def review_plan(
+    plan_id: PlanId,
+    payload: PlanReview,
+    actor: Annotated[Actor, Depends(require_roles("teacher", "admin"))],
+    conn: Db,
+    redis: Redis,
+) -> SrFormat[PlanView]:
+    await _authorize(conn, actor, plan_id)
+    data = await service.mutate_plan(conn, actor, plan_id, version=payload.version, review=payload)
+    return SrFormat[PlanView].ok(data=data, message="봉사 사전 계획서가 심사되었습니다.")

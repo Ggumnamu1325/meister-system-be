@@ -17,6 +17,7 @@ from core.database import close_pools, get_db, get_redis, init_pools
 from core.exceptions import AppException, ErrorCode
 from core.middleware import RequestIdLogFilter, register_exception_handlers, register_middlewares
 from routers import auth_router, system_router, uploads_router
+from routers.volunteer_plans import volunteer_plans_router
 from schemas.common import SrFormat, now_kst_iso
 
 
@@ -88,3 +89,4 @@ async def readiness_check(
 app.include_router(auth_router, prefix="/api/v2")
 app.include_router(uploads_router, prefix="/api/v2")
 app.include_router(system_router, prefix="/api/v2")
+app.include_router(volunteer_plans_router, prefix="/api/v2")

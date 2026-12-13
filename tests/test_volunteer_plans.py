@@ -1,0 +1,501 @@
+"""VOL-01~06 HTTP 계약·인가·트랜잭션 회귀 테스트 (실제 인증 코어 사용)."""
+
+import copy
+from datetime import date, datetime
+from decimal import Decimal
+
+import httpx
+import pytest
+import pytest_asyncio
+from conftest import FakeConn, FakeCursor
+
+from core.config import get_settings
+from core.database import get_db, get_redis
+from core.exceptions import AppException, ErrorCode
+from core.security import create_access_token
+from main import app
+from services.volunteer_validation import validate_plan_hours
+
+BASE = "/api/v2/volunteer/plans"
+
+
+def form(**changes):
+    return {
+        "title": "지역 환경 정화",
+        "location_type": "OUTSCHOOL",
+        "category": "GENERAL",
+        "organization": "지역 센터",
+        "start_date": "2026-12-14",
+        "end_date": "2026-12-14",
+        "estimated_hours": "2.0",
+        "plan_content": "안전한 봉사활동 계획",
+        **changes,
+    }
+
+
+def headers(state, login="student21", **claims):
+    user = next(u for u in state.users if u["id"] == login)
+    return {"Authorization": "Bearer " + create_access_token(user["uuid"], extra_claims=claims)}
+
+
+class PlanCursor(FakeCursor):
+    async def execute(self, sql, params=()):
+        norm = " ".join(sql.upper().split())
+        state = self.conn.state
+        self._results, self.rowcount = [], 0
+        if "INSERT INTO SYSTEM_AUDIT_LOGS" in norm and self.conn.fail_audit:
+            raise RuntimeError("simulated audit outage")
+        if "SELECT YEAR_ID, YEAR FROM ACADEMIC_YEARS" in norm:
+            self._results = [
+                y.copy()
+                for y in state.academic_years
+                if y["status"] == "ACTIVE" and (params[0] is None or y["year_id"] == params[0])
+            ]
+        elif "SELECT S.STUDENT_ID FROM STUDENTS S JOIN STUDENT_ACADEMIC_RECORDS" in norm:
+            self._results = [
+                {"student_id": s["student_id"]}
+                for s in state.students
+                if s["student_id"] == params[0]
+                and not s["is_deleted"]
+                and s["enrollment_status"] in {"ENROLLED", "RETAINED"}
+                and any(
+                    r["student_id"] == s["student_id"] and r["year_id"] == params[1]
+                    for r in state.student_academic_records
+                )
+            ]
+        elif "INSERT INTO VOLUNTEER_PLANS" in norm:
+            names = (
+                "student_id",
+                "year_id",
+                "title",
+                "location_type",
+                "category",
+                "organization",
+                "start_date",
+                "end_date",
+                "estimated_hours",
+                "is_holiday",
+                "has_no_classes",
+                "special_reason",
+                "plan_content",
+                "file_path",
+                "original_filename",
+            )
+            self.lastrowid = max((p["plan_id"] for p in state.volunteer_plans), default=0) + 1
+            state.volunteer_plans.append(
+                {
+                    **dict(zip(names, params)),
+                    "plan_id": self.lastrowid,
+                    "status": "SUBMITTED",
+                    "version": 1,
+                    "is_deleted": False,
+                    "reviewer_id": None,
+                    "review_comment": None,
+                    "reviewed_at": None,
+                    "created_at": datetime(2026, 12, 11),
+                    "updated_at": datetime(2026, 12, 11),
+                }
+            )
+            self.rowcount = 1
+        elif "FROM VOLUNTEER_PLANS VP" in norm:
+            sid, _, status, _, year, _, tid, _ = params[:8]
+            rows = []
+            for p in state.volunteer_plans:
+                ay = next(y for y in state.academic_years if y["year_id"] == p["year_id"])
+                if p["is_deleted"] or (sid and sid != p["student_id"]) or (status and status != p["status"]):
+                    continue
+                if year and year != ay["year"]:
+                    continue
+                if tid and not any(
+                    a["teacher_id"] == tid
+                    and a["year_id"] == p["year_id"]
+                    and a["is_active"]
+                    and a["position"] in {"정담임", "부담임"}
+                    and any(
+                        r["student_id"] == p["student_id"]
+                        and r["year_id"] == p["year_id"]
+                        and r["grade"] == a["grade"]
+                        and r["class"] == a["class"]
+                        for r in state.student_academic_records
+                    )
+                    for a in state.teacher_yearly_assignments
+                ):
+                    continue
+                rows.append(p.copy())
+            self._results = (
+                [{"total": len(rows)}]
+                if "COUNT(*)" in norm
+                else sorted(rows, key=lambda p: -p["plan_id"])[params[9] : params[9] + params[8]]
+            )
+        elif "FROM VOLUNTEER_PLANS WHERE PLAN_ID" in norm:
+            self._results = [
+                p.copy()
+                for p in state.volunteer_plans
+                if p["plan_id"] == params[0] and ("IS_DELETED = FALSE" not in norm or not p["is_deleted"])
+            ]
+        elif "FROM VOLUNTEER_RECORDS WHERE PLAN_ID" in norm:
+            self._results = [
+                r.copy() for r in state.volunteer_records if r["plan_id"] == params[0] and not r["is_deleted"]
+            ][:1]
+        elif norm.startswith("UPDATE VOLUNTEER_PLANS"):
+            pid, version = params[-2:]
+            row = next(
+                (
+                    p
+                    for p in state.volunteer_plans
+                    if p["plan_id"] == pid and p["version"] == version and not p["is_deleted"]
+                ),
+                None,
+            )
+            if row is None:
+                return
+            if "IS_DELETED = TRUE" in norm:
+                row.update(status="CANCELLED", is_deleted=True)
+            elif "REVIEWED_AT = NOW()" in norm:
+                row.update(
+                    status=params[0],
+                    review_comment=params[1],
+                    reviewer_id=params[2],
+                    reviewed_at=datetime(2026, 12, 11),
+                )
+            else:
+                row.update(
+                    title=params[0],
+                    organization=params[1],
+                    estimated_hours=params[2],
+                    plan_content=params[3],
+                    status="SUBMITTED",
+                    reviewer_id=None,
+                    review_comment=None,
+                    reviewed_at=None,
+                )
+            row["version"] += 1
+            self.rowcount = 1
+        else:
+            await super().execute(sql, params)
+
+
+class PlanConn(FakeConn):
+    fail_audit = False
+
+    def cursor(self, *args, **kwargs):
+        return PlanCursor(self)
+
+    async def autocommit(self, enabled):
+        await super().autocommit(enabled)
+        if not enabled and self._snapshot is not None:
+            self._snapshot["system_audit_logs"] = copy.deepcopy(self.state.system_audit_logs)
+
+
+@pytest.fixture
+def plan_conn(db_state):
+    return PlanConn(db_state)
+
+
+@pytest_asyncio.fixture
+async def client(plan_conn, redis_wrapper, tmp_path, monkeypatch):
+    cfg = get_settings()
+    monkeypatch.setattr(cfg, "UPLOAD_ROOT", str(tmp_path))
+    monkeypatch.setattr(cfg, "UPLOAD_DIR", str(tmp_path))
+
+    async def db():
+        yield plan_conn
+
+    async def redis():
+        yield redis_wrapper
+
+    app.dependency_overrides[get_db] = db
+    app.dependency_overrides[get_redis] = redis
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, raise_app_exceptions=False), base_url="http://testserver"
+        ) as c:
+            yield c
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.security
+async def test_plan_lifecycle_and_optimistic_lock(client, db_state):
+    s = headers(db_state)
+    teacher = headers(db_state, "homeroom21")
+    r = await client.post(BASE, headers=s, data=form(), files={"file": ("plan.txt", b"safe plan", "text/plain")})
+    assert r.status_code == 201, r.text
+    data = r.json()["data"]
+    pid = data["plan_id"]
+    assert data["has_attachment"] and data["version"] == 1
+    assert data["created_at"].endswith("+09:00")
+    assert "file_path" not in data and "original_filename" not in data
+    r = await client.patch(
+        f"{BASE}/{pid}/review",
+        headers=teacher,
+        json={"status": "REJECTED", "version": 1, "review_comment": "계획 보완"},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["data"]["version"] == 2
+    stale = await client.patch(f"{BASE}/{pid}", headers=s, json={"version": 1, "title": "변경"})
+    assert stale.status_code == 409
+    assert stale.json()["code"] == "OPTIMISTIC_LOCK_CONFLICT"
+    changed = await client.patch(
+        f"{BASE}/{pid}", headers=s, json={"version": 2, "activity_name": "보완 계획", "expected_hours": 1.5}
+    )
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["data"]["status"] == "SUBMITTED"
+    assert changed.json()["data"]["review_comment"] is None
+    approved = await client.patch(f"{BASE}/{pid}/review", headers=teacher, json={"status": "APPROVED", "version": 3})
+    assert approved.status_code == 200, approved.text
+    blocked = await client.patch(f"{BASE}/{pid}", headers=s, json={"version": 4, "title": "변경"})
+    assert blocked.status_code == 400
+    deleted = await client.delete(f"{BASE}/{pid}?version=4", headers=s)
+    assert deleted.status_code == 409
+    detail = await client.get(f"{BASE}/{pid}", headers=teacher)
+    assert detail.status_code == 200 and detail.json()["data"]["status"] == "APPROVED"
+
+
+@pytest.mark.security
+async def test_idor_class_scope_and_role_guards(client, db_state):
+    s = headers(db_state)
+    other = headers(db_state, "student22")
+    teacher = headers(db_state, "homeroom21")
+    general = headers(db_state, "normal_t")
+    admin = headers(db_state, "admin01")
+    pid = (await client.post(BASE, headers=s, data=form())).json()["data"]["plan_id"]
+    for method, url, payload in (
+        ("GET", f"{BASE}/{pid}", None),
+        ("PATCH", f"{BASE}/{pid}", {"version": 1, "title": "침입"}),
+        ("DELETE", f"{BASE}/{pid}?version=1", None),
+    ):
+        r = await client.request(method, url, headers=other, json=payload)
+        assert r.status_code == 403, r.text
+    other_pid = (await client.post(BASE, headers=other, data=form())).json()["data"]["plan_id"]
+    for url in (f"{BASE}/{other_pid}", f"{BASE}?student_id=102"):
+        r = await client.get(url, headers=teacher)
+        assert r.status_code == 403 and r.json()["code"] == "FORBIDDEN_CLASS_ACCESS"
+    for actor in (s, general):
+        r = await client.patch(f"{BASE}/{pid}/review", headers=actor, json={"status": "APPROVED", "version": 1})
+        assert r.status_code == 403
+    for actor in (teacher, admin):
+        r = await client.post(BASE, headers=actor, data=form())
+        assert r.status_code == 403
+    r = await client.patch(f"{BASE}/{pid}/review", headers=admin, json={"status": "APPROVED", "version": 1})
+    assert r.status_code == 200, r.text
+
+
+@pytest.mark.security
+@pytest.mark.parametrize("injected", ["student_id", "year_id", "status", "reviewer_id", "file_path", "is_deleted"])
+async def test_form_mass_assignment_rejected(client, db_state, injected):
+    r = await client.post(BASE, headers=headers(db_state), data=form(**{injected: "1"}))
+    assert r.status_code == 400 and r.json()["code"] == "VALIDATION_ERROR", r.text
+    assert not db_state.volunteer_plans
+
+
+@pytest.mark.security
+async def test_json_mass_assignment_and_null_rejected(client, db_state):
+    s = headers(db_state)
+    pid = (await client.post(BASE, headers=s, data=form())).json()["data"]["plan_id"]
+    for payload in (
+        {"version": 1, "status": "APPROVED"},
+        {"version": 1, "estimated_hours": None},
+        {"version": 1},
+        {"title": "버전 누락"},
+    ):
+        r = await client.patch(f"{BASE}/{pid}", headers=s, json=payload)
+        assert r.status_code == 400, r.text
+    assert (await client.delete(f"{BASE}/{pid}", headers=s)).status_code == 400
+
+
+@pytest.mark.security
+async def test_pagination_filters_no_cross_class_leak(client, db_state):
+    for login in ("student21", "student22"):
+        await client.post(BASE, headers=headers(db_state, login), data=form())
+    for login, count in (("student21", 1), ("homeroom21", 1), ("admin01", 2)):
+        r = await client.get(BASE, headers=headers(db_state, login))
+        assert r.status_code == 200, r.text
+        assert r.json()["data"]["total"] == count
+        assert len(r.json()["data"]["items"]) == count
+        assert r.json()["metadata"]["total_elements"] == count
+    s = headers(db_state)
+    assert (await client.get(BASE + "?status=REJECTED", headers=s)).json()["data"]["total"] == 0
+    assert (await client.get(BASE + "?year=2025", headers=s)).json()["data"]["total"] == 0
+    assert (await client.get(BASE + "?page=10001", headers=s)).status_code == 400
+    assert (await client.get(BASE + "?student_id=102", headers=s)).status_code == 403
+
+
+@pytest.mark.security
+async def test_auth_must_change_and_redis_fail_closed(client, db_state, raw_redis):
+    assert (await client.get(BASE)).status_code == 401
+    user = next(u for u in db_state.users if u["id"] == "student21")
+    s = headers(db_state)
+    user["must_change_password"] = True
+    assert (await client.post(BASE, headers=s, data=form())).json()["code"] == "MUST_CHANGE_PASSWORD"
+    user["must_change_password"] = False
+    raw_redis.fail_with = ConnectionError("redis unavailable")
+    r = await client.get(BASE, headers=s)
+    assert r.status_code == 503, r.text
+    assert not db_state.volunteer_plans
+
+
+@pytest.mark.security
+async def test_audit_failure_rolls_back_and_removes_uploaded_file(client, db_state, plan_conn, tmp_path):
+    plan_conn.fail_audit = True
+    r = await client.post(
+        BASE, headers=headers(db_state), data=form(), files={"file": ("safe.txt", b"safe text", "text/plain")}
+    )
+    assert r.status_code == 500, r.text
+    assert not db_state.volunteer_plans
+    assert not [p for p in tmp_path.rglob("*") if p.is_file()]
+    assert plan_conn._autocommit is True
+
+
+@pytest.mark.security
+async def test_upload_magic_traversal_and_daily_limits(client, db_state):
+    s = headers(db_state)
+    for filename, content in (
+        ("bad.pdf", b"not pdf"),
+        ("bad.exe", b"MZ malicious"),
+    ):
+        r = await client.post(BASE, headers=s, data=form(), files={"file": (filename, content)})
+        assert r.status_code == 400, r.text
+    for changes, code in (
+        ({"estimated_hours": "2.5"}, "VOLUNTEER_DAILY_LIMIT_EXCEEDED"),
+        ({"estimated_hours": "8.5", "is_holiday": "true"}, "VOLUNTEER_DAILY_LIMIT_EXCEEDED"),
+        ({"estimated_hours": "NaN"}, "VALIDATION_ERROR"),
+        ({"estimated_hours": "0.1"}, "VALIDATION_ERROR"),
+        ({"end_date": "2026-12-13"}, "VALIDATION_ERROR"),
+        ({"category": "DISCIPLINARY"}, "VALIDATION_ERROR"),
+    ):
+        r = await client.post(BASE, headers=s, data=form(**changes))
+        assert r.status_code == 400 and r.json()["code"] == code, r.text
+    ok = await client.post(BASE, headers=s, data=form(estimated_hours="8", special_reason="수업 후 특별 봉사"))
+    assert ok.status_code == 201, ok.text
+
+
+@pytest.mark.security
+async def test_delete_soft_delete_and_stale_version(client, db_state):
+    s = headers(db_state)
+    pid = (await client.post(BASE, headers=s, data=form())).json()["data"]["plan_id"]
+    assert (await client.delete(f"{BASE}/{pid}?version=2", headers=s)).status_code == 409
+    assert (await client.delete(f"{BASE}/{pid}?version=1", headers=s)).status_code == 200
+    assert db_state.volunteer_plans[0]["is_deleted"] is True
+    assert db_state.volunteer_plans[0]["version"] == 2
+    assert (await client.get(f"{BASE}/{pid}", headers=s)).status_code == 404
+
+
+@pytest.mark.security
+async def test_inactive_year_and_audit_failure_update(client, db_state, plan_conn):
+    s = headers(db_state)
+    pid = (await client.post(BASE, headers=s, data=form())).json()["data"]["plan_id"]
+    plan_conn.fail_audit = True
+    r = await client.patch(f"{BASE}/{pid}", headers=s, json={"version": 1, "title": "실패할 수정"})
+    assert r.status_code == 500
+    assert db_state.volunteer_plans[0]["title"] == form()["title"]
+    assert db_state.volunteer_plans[0]["version"] == 1
+    plan_conn.fail_audit = False
+    db_state.academic_years[0]["status"] = "CLOSED"
+    assert (await client.post(BASE, headers=s, data=form())).json()["code"] == "INACTIVE_YEAR"
+    r = await client.patch(f"{BASE}/{pid}", headers=s, json={"version": 1, "title": "마감 후"})
+    assert r.status_code == 400 and r.json()["code"] == "INACTIVE_YEAR"
+
+
+@pytest.mark.parametrize(
+    "start,end,hours,category,code",
+    [
+        (date(2026, 12, 14), date(2026, 12, 14), "2", "GENERAL", None),
+        (date(2026, 12, 12), date(2026, 12, 12), "8", "GENERAL", None),
+        (date(2026, 12, 12), date(2026, 12, 12), "8.5", "GENERAL", ErrorCode.VOLUNTEER_DAILY_LIMIT_EXCEEDED),
+        (date(2026, 12, 12), date(2026, 12, 14), "18", "GENERAL", None),
+        (
+            date(2026, 12, 12),
+            date(2026, 12, 16),
+            "20.5",
+            "ASSISTANT",
+            ErrorCode.VOLUNTEER_ASSISTANT_SEMESTER_LIMIT_EXCEEDED,
+        ),
+    ],
+)
+def test_decimal_period_budget(start, end, hours, category, code):
+    args = {
+        "start_date": start,
+        "end_date": end,
+        "hours": Decimal(hours),
+        "is_holiday": False,
+        "has_no_classes": False,
+        "special_reason": None,
+        "category": category,
+    }
+    if code is None:
+        validate_plan_hours(**args)
+    else:
+        with pytest.raises(AppException) as exc:
+            validate_plan_hours(**args)
+        assert exc.value.error_code == code
+
+
+@pytest.mark.security
+async def test_attachment_ticket_scope_and_one_time_download(client, db_state, tmp_path):
+    owner = headers(db_state)
+    r = await client.post(BASE, headers=owner, data=form(), files={"file": ("../../outside.txt", b"safe text")})
+    assert r.status_code == 201, r.text
+    attachment = r.json()["data"]["attachment_path"]
+    assert attachment.startswith("/uploads/volunteer_plans/") and ".." not in attachment
+    assert "outside" not in attachment
+    assert len([p for p in tmp_path.rglob("*") if p.is_file()]) == 1
+    denied = await client.post(
+        "/api/v2/uploads/ticket", headers=headers(db_state, "student22"), json={"file_path": attachment}
+    )
+    assert denied.status_code == 403
+    ticket = await client.post(
+        "/api/v2/uploads/ticket", headers=headers(db_state, "homeroom21"), json={"file_path": attachment}
+    )
+    assert ticket.status_code == 200, ticket.text
+    url = ticket.json()["data"]["download_url"]
+    downloaded = await client.get(url)
+    assert downloaded.status_code == 200 and downloaded.content == b"safe text"
+    assert downloaded.headers["X-Content-Type-Options"] == "nosniff"
+    assert (await client.get(url)).status_code == 401
+
+
+@pytest.mark.security
+async def test_shared_upload_quota_and_atomic_overflow_cleanup(client, db_state, raw_redis, tmp_path):
+    import asyncio
+
+    user = next(u for u in db_state.users if u["id"] == "student21")
+    key = "quota:upload:bytes:" + user["uuid"]
+    await raw_redis.set(key, str(500 * 1024 * 1024 - 10))
+    responses = await asyncio.gather(
+        *(
+            client.post(BASE, headers=headers(db_state), data=form(), files={"file": ("safe.txt", b"12345678")})
+            for _ in range(2)
+        )
+    )
+    assert sorted(r.status_code for r in responses) == [201, 429]
+    assert int(await raw_redis.get(key)) == 500 * 1024 * 1024 - 2
+    assert len([p for p in tmp_path.rglob("*") if p.is_file()]) == 1
+
+
+@pytest.mark.security
+async def test_graduated_students_are_read_only(client, db_state):
+    s = headers(db_state)
+    pid = (await client.post(BASE, headers=s, data=form())).json()["data"]["plan_id"]
+    db_state.students[0]["enrollment_status"] = "GRADUATED"
+    assert (await client.get(f"{BASE}/{pid}", headers=s)).status_code == 200
+    assert (await client.patch(f"{BASE}/{pid}", headers=s, json={"version": 1, "title": "차단"})).status_code == 403
+    assert (await client.post(BASE, headers=s, data=form())).status_code == 403
+
+
+@pytest.mark.security
+async def test_linked_record_prevents_plan_deletion(client, db_state):
+    s = headers(db_state)
+    pid = (await client.post(BASE, headers=s, data=form())).json()["data"]["plan_id"]
+    db_state.volunteer_records.append({"volunteer_id": 1, "plan_id": pid, "is_deleted": False})
+    r = await client.delete(f"{BASE}/{pid}?version=1", headers=s)
+    assert r.status_code == 409 and r.json()["code"] == "CONFLICT"
+    assert db_state.volunteer_plans[0]["version"] == 1
+
+
+def test_utc_database_timestamps_convert_to_kst():
+    from schemas.volunteer_plans import PlanView
+
+    # core/database.py 세션은 UTC이며 DATETIME 값에는 tzinfo가 없습니다.
+    converted = PlanView.normalize_kst(datetime(2026, 12, 14, 0, 0))
+    assert converted.isoformat() == "2026-12-14T09:00:00+09:00"
