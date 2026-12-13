@@ -13,6 +13,9 @@ async def seed(cur, year_id):
     await cur.execute("SELECT area_id FROM certification_areas WHERE year_id=%s LIMIT 1", (year_id,))
     if await cur.fetchone():
         raise AppException(ErrorCode.CONFLICT)
+    await cur.execute("SELECT policy_id FROM certification_policies WHERE year_id=%s LIMIT 1", (year_id,))
+    if await cur.fetchone():
+        raise AppException(ErrorCode.CONFLICT, "해당 학년도에 인증 정책이 이미 존재합니다.")
     await cur.execute(
         """INSERT INTO certification_policies(year_id, required_min_area_grade, pass_grades_json)
         VALUES (%s,'B',JSON_ARRAY('S','A','B'))""",
