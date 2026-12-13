@@ -28,3 +28,8 @@ class ChangeYear(StrictBaseModel):
 class YearView(NewYear):
     is_activated: bool
     created_at: datetime | None
+
+
+class ChangedYear(NewYear):
+    is_activated: bool
+    updated_at: str

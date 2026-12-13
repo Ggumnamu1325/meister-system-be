@@ -6,7 +6,7 @@ from core.authorization import Actor, require_roles
 from core.database import get_db
 from core.security import get_client_ip
 from schemas.common import SrFormat
-from schemas.years import ChangeYear, NewYear, Year, YearView
+from schemas.years import ChangedYear, ChangeYear, NewYear, Year, YearView
 from services import years as year_service
 
 router = APIRouter(tags=["Part B - Criteria"])
@@ -37,8 +37,8 @@ async def change(
     request: Request,
     actor: Actor = Depends(require_roles("admin")),
     conn: Any = Depends(get_db),
-):
+) -> SrFormat[ChangedYear]:
     return SrFormat.ok(
-        data=await year_service.change_year(conn, actor, year, body, get_client_ip(request)),
+        data=ChangedYear(**await year_service.change_year(conn, actor, year, body, get_client_ip(request))),
         message="학년도 운영 상태가 변경되었습니다.",
     )

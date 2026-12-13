@@ -36,6 +36,12 @@ async def test_year_validation(client, monkeypatch):
     assert (await client.post("/api/v2/years", json={"year": 2027, "role": "admin"})).status_code == 400
     with pytest.raises(ValidationError):
         ChangeYear(status="ACTIVE", is_activated=False)
+    assert (await client.post("/api/v2/years", json={"year": 9999})).status_code == 400
+
+
+def test_year_patch_has_response_schema():
+    operation = app.openapi()["paths"]["/api/v2/years/{year}"]["patch"]
+    assert operation["responses"]["200"]["content"]["application/json"]["schema"]
 
 
 @pytest.mark.security
