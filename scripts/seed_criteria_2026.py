@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from asyncmy.cursors import DictCursor
 from asyncmy.errors import IntegrityError
 
-from core.audit import write_audit_log
+from core.audit import record_audit_log
 from core.database import close_db_pool, init_db_pool
 from core.exceptions import AppException, ErrorCode
 from services.criteria_seed import seed
@@ -18,13 +18,13 @@ async def transaction(conn, actor, action, year):
     try:
         async with conn.cursor(cursor=DictCursor) as cur:
             yield cur
-        await write_audit_log(
+        await record_audit_log(
             conn,
-            actor_uuid=actor.uuid if actor else None,
-            actor_role=actor.role if actor else "system",
+            actor=actor,
             action_type=action,
             target_type="academic_years",
             target_id=year,
+            details={"year": year, "source": "local_seed_script"},
             raise_on_error=True,
         )
         await conn.commit()
