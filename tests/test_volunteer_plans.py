@@ -690,7 +690,13 @@ async def test_hundred_rows_use_constant_sql_and_real_transition_assignment(clie
     assert r.status_code == 200, r.text
     assert len(r.json()["data"]["items"]) == 100
     calls = plan_conn.queries[start:]
-    assert len(calls) <= 9  # 인증 포함. 행 수가 늘어도 일정합니다.
+    # 파싱 전 인증 + 핸들러의 최신 인증을 포함하며 행 수와 무관합니다.
+    db_state.volunteer_plans[:] = db_state.volunteer_plans[:1]
+    start = len(plan_conn.queries)
+    single = await client.get(BASE + "?size=100", headers=headers(db_state, "homeroom21"))
+    assert single.status_code == 200
+    assert len(single.json()["data"]["items"]) == 1
+    assert len(calls) == len(plan_conn.queries[start:])
     assert not any("FROM STUDENT_ACADEMIC_RECORDS SAR JOIN ACADEMIC_YEARS" in q for q in calls)
 
 
@@ -937,3 +943,34 @@ async def test_promoted_previous_year_grace_review(client, db_state, enrollment,
     )
     assert r.status_code == expected, r.text
     assert db_state.volunteer_plans[0]["version"] == (2 if expected == 200 else 1)
+
+
+@pytest.mark.security
+async def test_oversized_chunked_multipart_closes_parser_tempfile(client, db_state, monkeypatch):
+    import starlette.formparsers as parser
+
+    from routers import volunteer_guard
+
+    opened = []
+    original = parser.SpooledTemporaryFile
+
+    def tracked(*args, **kwargs):
+        file = original(*args, **kwargs)
+        opened.append(file)
+        return file
+
+    monkeypatch.setattr(parser, "SpooledTemporaryFile", tracked)
+    monkeypatch.setattr(volunteer_guard, "MAX_PLAN_BODY", 256)
+
+    async def chunks():
+        yield (
+            b'--boundary\r\nContent-Disposition: form-data; name="file"; filename="safe.txt"\r\n'
+            b"Content-Type: text/plain\r\n\r\nsmall"
+        )
+        yield b"a" * 512 + b"\r\n--boundary--\r\n"
+
+    r = await client.post(
+        BASE, headers={**headers(db_state), "Content-Type": "multipart/form-data; boundary=boundary"}, content=chunks()
+    )
+    assert r.json()["code"] == "FILE_TOO_LARGE", r.text
+    assert opened and all(file.closed for file in opened)

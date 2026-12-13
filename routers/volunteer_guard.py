@@ -4,6 +4,7 @@ from contextlib import aclosing
 
 from fastapi import Request
 from fastapi.routing import APIRoute
+from starlette.formparsers import MultiPartException
 
 from core.authorization import get_current_user, http_bearer
 from core.database import get_redis
@@ -52,6 +53,9 @@ class PlanGuardRoute(APIRoute):
                 if message["type"] == "http.request":
                     received += len(message.get("body", b""))
                     if received > MAX_PLAN_BODY:
+                        if request.headers.get("content-type", "").startswith("multipart/form-data"):
+                            # 파서의 예외 정리 경로에서 열린 임시 파일도 닫습니다.
+                            raise MultiPartException("Request body too large")
                         raise AppException(ErrorCode.FILE_TOO_LARGE)
                 return message
 

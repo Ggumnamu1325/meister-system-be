@@ -64,7 +64,7 @@ jobs:
         run: |
           "${RUNNER_TEMP}/partc-semgrep/bin/semgrep" scan \
             --config p/python --config .semgrep/part-c.yml \
-            --include 'routers/volunteer_plans.py' \
+            --include 'routers/volunteer*.py' \
             --include 'services/volunteer*.py' \
             --include 'schemas/volunteer_plans.py' \
             --error --strict --metrics=off --disable-version-check \
