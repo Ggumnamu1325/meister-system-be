@@ -11,11 +11,6 @@ from typing import Any
 
 from fastapi import Depends, FastAPI
 
-# isort: split
-from routers.years import router as years_router
-
-# isort: split
-
 from core.circuit_breaker import StrictRedisWrapper
 from core.config import get_settings
 from core.database import close_pools, get_db, get_redis, init_pools
@@ -56,6 +51,15 @@ register_exception_handlers(app)
 logging.getLogger("meister").addFilter(RequestIdLogFilter())
 
 
+def _register_years_router() -> None:
+    from routers.years import router
+
+    app.include_router(router, prefix="/api/v2")
+
+
+_register_years_router()
+
+
 @app.get("/health", tags=["Platform"])
 async def health_check() -> dict[str, Any]:
     """컨테이너 Liveness 헬스체크 엔드포인트."""
@@ -90,7 +94,6 @@ async def readiness_check(
     ).model_dump()
 
 
-app.include_router(years_router, prefix="/api/v2")
 app.include_router(auth_router, prefix="/api/v2")
 app.include_router(uploads_router, prefix="/api/v2")
 app.include_router(system_router, prefix="/api/v2")
