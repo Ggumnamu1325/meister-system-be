@@ -39,14 +39,16 @@ async def discard_plan_attachment(saved: dict, actor: Actor, redis: StrictRedisW
         await redis.eval(_REFUND_BYTES, 2, f"quota:upload:bytes:{actor.uuid}", saved["quota_receipt"])
 
 
-async def save_plan_attachment(file: UploadFile, actor: Actor, redis: StrictRedisWrapper) -> dict:
+async def save_plan_attachment(
+    file: UploadFile, actor: Actor, redis: StrictRedisWrapper, *, category: str = "volunteer_plans"
+) -> dict:
     # 횟수는 성공 건수가 아닌 시도 횟수입니다. 실패 시에도 유지해 반복 시도를 제한합니다.
     await check_rate_limit(redis, f"rl:upload:{actor.uuid}", limit=10, window_seconds=60)
     await check_rate_limit(redis, f"quota:upload:count:{actor.uuid}", limit=100, window_seconds=86400)
     key = f"quota:upload:bytes:{actor.uuid}"
     if int(await redis.get(key) or 0) >= _DAILY_BYTES:
         raise AppException(ErrorCode.RATE_LIMIT_EXCEEDED, "일일 파일 업로드 용량 한도를 초과했습니다.")
-    saved = await save_upload_file(file, category="volunteer_plans")
+    saved = await save_upload_file(file, category=category)
     saved["quota_receipt"] = f"quota:upload:receipt:{actor.uuid}:{uuid4().hex}"
     try:
         consumed = await redis.eval(

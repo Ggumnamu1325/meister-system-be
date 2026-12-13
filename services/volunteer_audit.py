@@ -18,6 +18,7 @@ async def audit_plan(
     request: Request | None = None,
     row: dict | None = None,
     details: dict | None = None,
+    target_type: str = "VOLUNTEER_PLAN",
 ) -> None:
     payload = {
         "operation": action,
@@ -34,7 +35,7 @@ async def audit_plan(
         actor_uuid=actor.uuid,
         actor_role=actor.role,
         action_type=action,
-        target_type="VOLUNTEER_PLAN",
+        target_type=target_type,
         target_id=plan_id,
         ip_address=get_client_ip(request),
         details=payload,
