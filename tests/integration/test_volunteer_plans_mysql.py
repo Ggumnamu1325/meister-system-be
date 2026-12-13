@@ -5,6 +5,7 @@ PARTC_MYSQL_CONFIG에는 테스트 전용 DB 접속 JSON 파일 경로를 지정
 """
 
 import asyncio
+import io
 import json
 import os
 from contextlib import asynccontextmanager
@@ -14,17 +15,22 @@ from uuid import uuid4
 import asyncmy
 import pytest
 from asyncmy.cursors import DictCursor
+from fastapi import UploadFile
+from redis.asyncio import Redis
 
-from core.authorization import Actor
+from core.authorization import Actor, authenticate_bearer_token
+from core.circuit_breaker import CircuitBreaker, StrictRedisWrapper
+from core.config import get_settings
 from core.exceptions import AppException, ErrorCode
 from core.pagination import PaginationParams
+from core.security import create_access_token
 from schemas.volunteer_plans import PlanCreate, PlanReview, PlanUpdate
 from services import volunteer_plans as service
 
 
 @pytest.mark.integration
 @pytest.mark.security
-async def test_mysql_plan_lifecycle_scope_concurrency_and_audit_rollback(redis_wrapper):
+async def test_mysql_plan_lifecycle_scope_concurrency_and_audit_rollback(redis_wrapper, monkeypatch, tmp_path):
     filename = os.environ.get("PARTC_MYSQL_CONFIG")
     if not filename:
         pytest.skip("PARTC_MYSQL_CONFIG is required for isolated MySQL tests")
@@ -160,6 +166,193 @@ async def test_mysql_plan_lifecycle_scope_concurrency_and_audit_rollback(redis_w
         assert approved.status == "APPROVED" and approved.version == 3
         cancelled = await service.mutate_plan(first, other, other_plan.plan_id, version=1, delete=True)
         assert cancelled.deleted and cancelled.version == 2
+
+        # 100개 목록도 SQL 수가 일정하며, 소프트 삭제 대상은 SQL에서 제외합니다.
+        async with first.cursor() as cur:
+            await cur.executemany(
+                """INSERT INTO volunteer_plans (student_id,year_id,title,location_type,category,organization,
+                   start_date,end_date,estimated_hours,plan_content)
+                   VALUES (%s,%s,'Bulk','OUTSCHOOL','GENERAL','Org','2026-12-14','2026-12-14',2,'Plan')""",
+                [(students[0], year_id)] * 100,
+            )
+            await cur.execute("UPDATE students SET is_deleted = TRUE WHERE student_id = %s", (students[1],))
+        counted = CountingConnection(first)
+        many = await service.list_plans(
+            counted, teacher, PaginationParams(size=100), student_id=None, status=None, year=2026
+        )
+        assert many.total == 101 and len(many.items) == 100
+        assert counted.queries == 4
+        hidden = await service.list_plans(first, other, PaginationParams(), student_id=None, status=None, year=2026)
+        assert hidden.total == 0
+        async with first.cursor() as cur:
+            await cur.execute("UPDATE students SET is_deleted = FALSE WHERE student_id = %s", (students[1],))
+            await cur.execute(
+                "UPDATE academic_years SET status='GRACE_PERIOD',is_activated=FALSE WHERE year_id=%s", (year_id,)
+            )
+            await cur.execute(
+                "UPDATE teachers SET position='일반교사',grade=NULL,`class`=NULL WHERE teachers_id=%s", (teacher_id,)
+            )
+        transition_teacher = await authenticate_bearer_token(
+            token=create_access_token(uuids[2]),
+            conn=first,
+            redis=redis_wrapper,
+        )
+        assert transition_teacher.position == "일반교사"
+        assert (
+            await service.list_plans(
+                first, transition_teacher, PaginationParams(), student_id=None, status=None, year=None
+            )
+        ).total == 101
+        await assert_review_revocation(first, second, teacher, many.items[0].plan_id, teacher_id, monkeypatch)
+        redis_file = os.environ.get("PARTC_REDIS_CONFIG")
+        if redis_file:
+            await assert_upload_lifetime(first, cfg, student, payload, year_id, redis_file, monkeypatch, tmp_path)
     finally:
         first.close()
         second.close()
+
+
+class CountingCursor:
+    def __init__(self, owner, cursor):
+        self.owner, self.cursor = owner, cursor
+
+    async def __aenter__(self):
+        await self.cursor.__aenter__()
+        return self
+
+    async def __aexit__(self, *args):
+        return await self.cursor.__aexit__(*args)
+
+    async def execute(self, *args):
+        self.owner.queries += 1
+        return await self.cursor.execute(*args)
+
+    def __getattr__(self, key):
+        return getattr(self.cursor, key)
+
+
+class CountingConnection:
+    def __init__(self, conn):
+        self.conn, self.queries = conn, 0
+
+    def cursor(self, **kwargs):
+        return CountingCursor(self, self.conn.cursor(**kwargs))
+
+    def __getattr__(self, key):
+        return getattr(self.conn, key)
+
+
+async def assert_review_revocation(first, second, teacher, plan_id, teacher_id, monkeypatch):
+    entered, resume = asyncio.Event(), asyncio.Event()
+    original = service.lock_mutation_scope
+
+    async def paused(*args, **kwargs):
+        entered.set()
+        await asyncio.wait_for(resume.wait(), 3)
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(service, "lock_mutation_scope", paused)
+    task = asyncio.create_task(
+        service.mutate_plan(second, teacher, plan_id, version=1, review=PlanReview(version=1, status="APPROVED"))
+    )
+    try:
+        await asyncio.wait_for(entered.wait(), 3)
+        async with first.cursor() as cur:
+            await cur.execute(
+                "UPDATE teacher_yearly_assignments SET is_active=FALSE WHERE teacher_id=%s", (teacher_id,)
+            )
+        resume.set()
+        with pytest.raises(AppException) as denied:
+            await asyncio.wait_for(task, 3)
+        assert denied.value.error_code == ErrorCode.NOT_FOUND
+        async with first.cursor(cursor=DictCursor) as cur:
+            await cur.execute("SELECT status,version FROM volunteer_plans WHERE plan_id=%s", (plan_id,))
+            assert await cur.fetchone() == {"status": "SUBMITTED", "version": 1}
+    finally:
+        resume.set()
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        monkeypatch.setattr(service, "lock_mutation_scope", original)
+        async with first.cursor() as cur:
+            await cur.execute("UPDATE teacher_yearly_assignments SET is_active=TRUE WHERE teacher_id=%s", (teacher_id,))
+
+
+async def assert_upload_lifetime(first, cfg, student, payload, year_id, redis_file, monkeypatch, tmp_path):
+    redis_cfg = json.loads(Path(redis_file).read_text())
+    assert redis_cfg["host"] == "127.0.0.1"
+    raw = Redis(**redis_cfg)
+    redis = StrictRedisWrapper(raw, breaker=CircuitBreaker("partc-real"), timeout_seconds=2)
+    pool = await asyncmy.create_pool(
+        **cfg,
+        minsize=1,
+        maxsize=1,
+        autocommit=True,
+        init_command="SET SESSION transaction_isolation='READ-COMMITTED',time_zone='+00:00'",
+    )
+    settings = get_settings()
+    monkeypatch.setattr(settings, "UPLOAD_ROOT", str(tmp_path))
+    monkeypatch.setattr(settings, "UPLOAD_DIR", str(tmp_path))
+    original = service.save_plan_attachment
+
+    @asynccontextmanager
+    async def database():
+        async with pool.acquire() as conn:
+            yield conn
+
+    try:
+        for case in ("year_changed", "session_revoked"):
+            async with first.cursor() as cur:
+                await cur.execute(
+                    "UPDATE academic_years SET status='ACTIVE',is_activated=TRUE WHERE year_id=%s", (year_id,)
+                )
+            fresh = await authenticate_bearer_token(token=create_access_token(student.uuid), conn=first, redis=redis)
+            entered, resume = asyncio.Event(), asyncio.Event()
+
+            async def paused(*args, start=entered, release=resume):
+                assert pool.freesize == 1  # maxsize=1도 파일/Redis I/O 중 대여할 수 있어야 합니다.
+                start.set()
+                await asyncio.wait_for(release.wait(), 3)
+                return await original(*args)
+
+            monkeypatch.setattr(service, "save_plan_attachment", paused)
+            file = UploadFile(io.BytesIO(b"safe plan"), filename="plan.txt")
+            task = asyncio.create_task(
+                service.create_plan(database, fresh, payload.model_copy(update={"file": file}), redis)
+            )
+            try:
+                await asyncio.wait_for(entered.wait(), 3)
+                # 같은 1개짜리 풀의 커넥션을 실제로 획득할 수 있습니다.
+                async with asyncio.timeout(1):
+                    async with pool.acquire() as free, free.cursor() as cur:
+                        await cur.execute("SELECT 1")
+                        assert (await cur.fetchone())[0] == 1
+                if case == "year_changed":
+
+                    async def change_year():
+                        async with first.cursor() as cur:
+                            await cur.execute(
+                                "UPDATE academic_years SET status='GRACE_PERIOD' WHERE year_id=%s", (year_id,)
+                            )
+
+                    await asyncio.wait_for(change_year(), 1)  # Part B FOR UPDATE가 파일 I/O에 막히지 않습니다.
+                else:
+                    await raw.set("blacklist:" + fresh.jti, "1", ex=60)
+                resume.set()
+                with pytest.raises(AppException) as blocked:
+                    await asyncio.wait_for(task, 5)
+                expected = ErrorCode.INACTIVE_YEAR if case == "year_changed" else ErrorCode.UNAUTHORIZED
+                assert blocked.value.error_code == expected
+                assert not [p for p in tmp_path.rglob("*") if p.is_file()]
+                assert int(await raw.get("quota:upload:bytes:" + fresh.uuid) or 0) == 0
+            finally:
+                resume.set()
+                if not task.done():
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+                await file.close()
+    finally:
+        monkeypatch.setattr(service, "save_plan_attachment", original)
+        pool.close()
+        await pool.wait_closed()
+        await raw.aclose()
