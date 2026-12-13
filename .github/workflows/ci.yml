@@ -46,3 +46,33 @@ jobs:
         run: |
           pip freeze --exclude-editable > /tmp/pip-audit-requirements.txt
           pip-audit --strict --no-deps --disable-pip -r /tmp/pip-audit-requirements.txt
+
+  part-c-semgrep:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install isolated Semgrep
+        run: |
+          python -m venv "${RUNNER_TEMP}/partc-semgrep"
+          "${RUNNER_TEMP}/partc-semgrep/bin/pip" install semgrep==1.188.0
+      - name: Run Part C security rules
+        run: |
+          "${RUNNER_TEMP}/partc-semgrep/bin/semgrep" scan \
+            --config p/python --config .semgrep/part-c.yml \
+            --include 'routers/volunteer_plans.py' \
+            --include 'services/volunteer*.py' \
+            --include 'schemas/volunteer_plans.py' \
+            --error --strict --metrics=off --disable-version-check \
+            --json --output part-c-semgrep.json .
+      - name: Attach Part C SAST results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: part-c-semgrep
+          path: part-c-semgrep.json
+          if-no-files-found: warn
