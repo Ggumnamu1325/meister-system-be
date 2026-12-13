@@ -1115,6 +1115,10 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
 ## 10. 파트 B 엔드포인트 상세 명세
 
 ### [YRC-01] 학년도 목록 조회
+
+- 기존 0001 DB는 활성 학년도 중복이 없는지 확인하고 `alembic upgrade head`를 실행한다. 최신 SQL로 신규 설치하면 `alembic stamp 0002_years`를 사용한다. 기존 학년도의 생성 시각은 null이다.
+- YRC-03 예시의 PREPARING은 DDL과 OpenAPI에 없다. 준비는 GRACE_PERIOD로 처리한다. 기존 ACTIVE를 먼저 유예 또는 마감한 뒤 새 연도를 활성화한다. CLOSED는 읽기 전용이며 복제 원본으로 사용할 수 있다.
+
 - **Method & Path**: `GET /api/v2/years`
 - **인가(RBAC)**: 로그인 사용자 전원
 - **Response Body (`200 OK`)**:
