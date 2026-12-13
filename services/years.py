@@ -85,7 +85,11 @@ async def change_year(conn, actor, year, body, ip_address):
     async with transaction(conn, actor, "CHANGE_YEAR", year, ip_address, details) as cur:
         previous = await lock_year(cur, year)
         year_id = previous["year_id"]
-        details["previous"] = {"status": previous["status"], "is_activated": bool(previous["is_activated"])}
+        previous_active = previous["is_activated"]
+        details["previous"] = {
+            "status": previous["status"],
+            "is_activated": None if previous_active is None else bool(previous_active),
+        }
         await cur.execute(
             """UPDATE academic_years SET status=%s,is_activated=%s,
             archived_at=IF(%s='CLOSED',UTC_TIMESTAMP(),NULL) WHERE year_id=%s""",

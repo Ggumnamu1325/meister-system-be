@@ -84,12 +84,13 @@ async def test_cancelled_transaction_closes_unusable_connection():
 
 
 @pytest.mark.security
-async def test_change_audit_captures_previous_and_new_status(monkeypatch):
+@pytest.mark.parametrize("previous_active", [False, None])
+async def test_change_audit_captures_previous_and_new_status(monkeypatch, previous_active):
     conn = MagicMock()
     conn.autocommit, conn.commit, conn.rollback = AsyncMock(), AsyncMock(), AsyncMock()
     cur = MagicMock()
     cur.execute = AsyncMock()
-    cur.fetchone = AsyncMock(return_value={"year_id": 7, "status": "GRACE_PERIOD", "is_activated": False})
+    cur.fetchone = AsyncMock(return_value={"year_id": 7, "status": "GRACE_PERIOD", "is_activated": previous_active})
     conn.cursor.return_value.__aenter__ = AsyncMock(return_value=cur)
     conn.cursor.return_value.__aexit__ = AsyncMock(return_value=False)
     audit = AsyncMock()
@@ -97,6 +98,6 @@ async def test_change_audit_captures_previous_and_new_status(monkeypatch):
     await years.change_year(
         conn, SimpleNamespace(uuid="user", role="admin"), 2027, ChangeYear(status="ACTIVE"), "127.0.0.1"
     )
-    assert audit.await_args.kwargs["details"]["previous"] == {"status": "GRACE_PERIOD", "is_activated": False}
+    assert audit.await_args.kwargs["details"]["previous"] == {"status": "GRACE_PERIOD", "is_activated": previous_active}
     assert audit.await_args.kwargs["details"]["status"] == "ACTIVE"
     conn.commit.assert_awaited_once()
