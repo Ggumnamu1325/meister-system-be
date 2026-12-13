@@ -821,3 +821,50 @@ async def test_hours_response_is_json_number(client, db_state):
     assert r.json()["data"]["estimated_hours"] == 1.5
     generated = app.openapi()["components"]["schemas"]["PlanView"]["properties"]["estimated_hours"]
     assert generated["type"] == "number"
+
+
+@pytest.mark.security
+async def test_invalid_inputs_consume_budget_before_multipart_parsing(client, db_state, raw_redis, monkeypatch):
+    from starlette.requests import Request
+
+    uid = next(u["uuid"] for u in db_state.users if u["id"] == "student21")
+    key = "rl:volunteer:requests:" + uid
+    r = await client.get(BASE + "?page=0", headers=headers(db_state))
+    assert r.status_code == 400
+    assert await raw_redis.get(key) == "1"
+    r = await client.post(
+        BASE, headers=headers(db_state), data=form(evil="injected"), files={"file": ("safe.txt", b"safe")}
+    )
+    assert r.status_code == 400
+    assert await raw_redis.get(key) == "2"
+    await raw_redis.set(key, "60")
+
+    async def forbidden_form(*args, **kwargs):
+        pytest.fail("multipart parser must not run after the budget is exhausted")
+
+    monkeypatch.setattr(Request, "form", forbidden_form)
+    r = await client.post(
+        BASE, headers=headers(db_state), data=form(evil="injected"), files={"file": ("safe.txt", b"safe")}
+    )
+    assert r.status_code == 429 and r.json()["code"] == "RATE_LIMIT_EXCEEDED"
+
+
+@pytest.mark.security
+@pytest.mark.parametrize("chunked", [False, True])
+async def test_plan_body_limit_before_storage(client, db_state, monkeypatch, chunked):
+    from routers import volunteer_guard
+
+    monkeypatch.setattr(volunteer_guard, "MAX_PLAN_BODY", 32)
+    payload = b'{"version":1,"title":"' + b"a" * 64 + b'"}'
+
+    async def chunks():
+        yield payload[:16]
+        yield payload[16:]
+
+    r = await client.patch(
+        BASE + "/1",
+        headers={**headers(db_state), "Content-Type": "application/json"},
+        content=chunks() if chunked else payload,
+    )
+    assert r.json()["code"] == "FILE_TOO_LARGE", r.text
+    assert not db_state.volunteer_plans

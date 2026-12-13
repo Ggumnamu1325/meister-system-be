@@ -9,6 +9,10 @@ from core.database import get_db
 PlanDatabase = Callable[[], AbstractAsyncContextManager[Any]]
 
 
+def get_plan_database() -> PlanDatabase:
+    return plan_database
+
+
 @asynccontextmanager
 async def plan_database():
     async with aclosing(get_db()) as stream:
