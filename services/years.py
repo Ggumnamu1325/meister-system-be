@@ -58,13 +58,13 @@ async def years(conn):
 
 
 async def lock_year(cur, year):
-    await cur.execute("SELECT year_id,status FROM academic_years WHERE year=%s FOR UPDATE", (year,))
+    await cur.execute("SELECT year_id,status,is_activated FROM academic_years WHERE year=%s FOR UPDATE", (year,))
     row = await cur.fetchone()
     if not row:
         raise AppException(ErrorCode.NOT_FOUND)
     if row["status"] == "CLOSED":
         raise AppException(ErrorCode.INACTIVE_YEAR)
-    return row["year_id"]
+    return row
 
 
 async def create_year(conn, actor, body, ip_address):
@@ -81,10 +81,11 @@ async def create_year(conn, actor, body, ip_address):
 
 async def change_year(conn, actor, year, body, ip_address):
     active = body.status == "ACTIVE"
-    async with transaction(
-        conn, actor, "CHANGE_YEAR", year, ip_address, {"year": year, "status": body.status, "is_activated": active}
-    ) as cur:
-        year_id = await lock_year(cur, year)
+    details = {"year": year, "status": body.status, "is_activated": active}
+    async with transaction(conn, actor, "CHANGE_YEAR", year, ip_address, details) as cur:
+        previous = await lock_year(cur, year)
+        year_id = previous["year_id"]
+        details["previous"] = {"status": previous["status"], "is_activated": bool(previous["is_activated"])}
         await cur.execute(
             """UPDATE academic_years SET status=%s,is_activated=%s,
             archived_at=IF(%s='CLOSED',UTC_TIMESTAMP(),NULL) WHERE year_id=%s""",

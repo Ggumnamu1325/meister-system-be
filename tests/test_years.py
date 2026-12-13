@@ -81,3 +81,22 @@ async def test_cancelled_transaction_closes_unusable_connection():
         async with years.transaction(conn, None, "CREATE_YEAR", 2027, "127.0.0.1", {}):
             raise asyncio.CancelledError()
     assert conn.close.call_count >= 1
+
+
+@pytest.mark.security
+async def test_change_audit_captures_previous_and_new_status(monkeypatch):
+    conn = MagicMock()
+    conn.autocommit, conn.commit, conn.rollback = AsyncMock(), AsyncMock(), AsyncMock()
+    cur = MagicMock()
+    cur.execute = AsyncMock()
+    cur.fetchone = AsyncMock(return_value={"year_id": 7, "status": "GRACE_PERIOD", "is_activated": False})
+    conn.cursor.return_value.__aenter__ = AsyncMock(return_value=cur)
+    conn.cursor.return_value.__aexit__ = AsyncMock(return_value=False)
+    audit = AsyncMock()
+    monkeypatch.setattr(years, "record_audit_log", audit)
+    await years.change_year(
+        conn, SimpleNamespace(uuid="user", role="admin"), 2027, ChangeYear(status="ACTIVE"), "127.0.0.1"
+    )
+    assert audit.await_args.kwargs["details"]["previous"] == {"status": "GRACE_PERIOD", "is_activated": False}
+    assert audit.await_args.kwargs["details"]["status"] == "ACTIVE"
+    conn.commit.assert_awaited_once()
