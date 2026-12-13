@@ -2446,6 +2446,458 @@ components:
           - $ref: '#/components/schemas/ErrorDetail'
       type: object
       title: SrFormat[PlanView]
+    PartCRecordCreate:
+      properties:
+        plan_id:
+          title: Plan Id
+          nullable: true
+          type: integer
+          maximum: 2147483647.0
+          minimum: 1.0
+        title:
+          type: string
+          maxLength: 200
+          minLength: 1
+          title: Title
+        location_type:
+          type: string
+          enum:
+          - INSCHOOL
+          - OUTSCHOOL
+          title: Location Type
+        category:
+          type: string
+          enum:
+          - GENERAL
+          - ASSISTANT
+          title: Category
+        assistant_type:
+          title: Assistant Type
+          nullable: true
+          type: string
+          enum:
+          - MEAL
+          - BROADCAST
+          - LIBRARY
+          - ENV
+        organization:
+          type: string
+          maxLength: 150
+          minLength: 1
+          title: Organization
+        activity_date:
+          type: string
+          format: date
+          title: Activity Date
+        applied_hours:
+          anyOf:
+          - type: number
+            multipleOf: 0.5
+            maximum: 999.5
+            exclusiveMinimum: true
+            minimum: 0.0
+          - type: string
+          title: Applied Hours
+        is_holiday:
+          type: boolean
+          title: Is Holiday
+          default: false
+        has_no_classes:
+          type: boolean
+          title: Has No Classes
+          default: false
+        special_reason:
+          title: Special Reason
+          nullable: true
+          type: string
+          maxLength: 255
+        activity_content:
+          type: string
+          maxLength: 10000
+          minLength: 1
+          title: Activity Content
+        confirmation_number:
+          title: Confirmation Number
+          nullable: true
+          type: string
+          maxLength: 100
+          minLength: 1
+        file:
+          type: string
+          format: binary
+          contentMediaType: application/octet-stream
+          title: File
+      additionalProperties: false
+      type: object
+      required:
+      - title
+      - location_type
+      - category
+      - organization
+      - activity_date
+      - applied_hours
+      - activity_content
+      - file
+      title: RecordCreate
+    PartCRecordDeleted:
+      properties:
+        volunteer_id:
+          type: integer
+          title: Volunteer Id
+        deleted:
+          type: boolean
+          title: Deleted
+          default: true
+        version:
+          type: integer
+          title: Version
+      additionalProperties: false
+      type: object
+      required:
+      - volunteer_id
+      - version
+      title: RecordDeleted
+    PartCRecordList:
+      properties:
+        total:
+          type: integer
+          title: Total
+        items:
+          items:
+            $ref: '#/components/schemas/PartCRecordView'
+          type: array
+          title: Items
+      additionalProperties: false
+      type: object
+      required:
+      - total
+      - items
+      title: RecordList
+    PartCRecordUpdate:
+      properties:
+        version:
+          type: integer
+          maximum: 2147483647.0
+          minimum: 1.0
+          title: Version
+        title:
+          title: Title
+          nullable: true
+          type: string
+          maxLength: 200
+          minLength: 1
+        organization:
+          title: Organization
+          nullable: true
+          type: string
+          maxLength: 150
+          minLength: 1
+        applied_hours:
+          title: Applied Hours
+          nullable: true
+          anyOf:
+          - type: number
+            multipleOf: 0.5
+            maximum: 999.5
+            exclusiveMinimum: true
+            minimum: 0.0
+          - type: string
+        activity_content:
+          title: Activity Content
+          nullable: true
+          type: string
+          maxLength: 10000
+          minLength: 1
+      additionalProperties: false
+      type: object
+      required:
+      - version
+      title: RecordUpdate
+    PartCRecordView:
+      properties:
+        volunteer_id:
+          type: integer
+          title: Volunteer Id
+        student_id:
+          type: integer
+          title: Student Id
+        year_id:
+          type: integer
+          title: Year Id
+        semester:
+          title: Semester
+          nullable: true
+          type: integer
+        plan_id:
+          title: Plan Id
+          nullable: true
+          type: integer
+        title:
+          type: string
+          title: Title
+        location_type:
+          type: string
+          enum:
+          - INSCHOOL
+          - OUTSCHOOL
+          title: Location Type
+        category:
+          type: string
+          enum:
+          - GENERAL
+          - ASSISTANT
+          title: Category
+        assistant_type:
+          title: Assistant Type
+          nullable: true
+          type: string
+        organization:
+          type: string
+          title: Organization
+        activity_date:
+          type: string
+          format: date
+          title: Activity Date
+        applied_hours:
+          title: Applied Hours
+          nullable: true
+          type: number
+        approved_hours:
+          title: Approved Hours
+          nullable: true
+          type: number
+        is_holiday:
+          type: boolean
+          title: Is Holiday
+        has_no_classes:
+          type: boolean
+          title: Has No Classes
+        special_reason:
+          title: Special Reason
+          nullable: true
+          type: string
+        activity_content:
+          title: Activity Content
+          nullable: true
+          type: string
+        source:
+          type: string
+          enum:
+          - STUDENT
+          - TEACHER
+          - EXCEL_1365
+          - EXCEL_NEIS
+          title: Source
+        status:
+          type: string
+          enum:
+          - SUBMITTED
+          - APPROVED
+          - REJECTED
+          - CANCELLED
+          title: Status
+        is_counted_as_volunteer:
+          type: boolean
+          title: Is Counted As Volunteer
+        is_disciplinary:
+          type: boolean
+          title: Is Disciplinary
+        attachment_path:
+          title: Attachment Path
+          nullable: true
+          type: string
+        review_comment:
+          title: Review Comment
+          nullable: true
+          type: string
+        reviewed_at:
+          title: Reviewed At
+          nullable: true
+          type: string
+          format: date-time
+        version:
+          type: integer
+          title: Version
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+        updated_at:
+          type: string
+          format: date-time
+          title: Updated At
+      additionalProperties: false
+      type: object
+      required:
+      - volunteer_id
+      - student_id
+      - year_id
+      - semester
+      - plan_id
+      - title
+      - location_type
+      - category
+      - assistant_type
+      - organization
+      - activity_date
+      - applied_hours
+      - approved_hours
+      - is_holiday
+      - has_no_classes
+      - special_reason
+      - activity_content
+      - source
+      - status
+      - is_counted_as_volunteer
+      - is_disciplinary
+      - attachment_path
+      - review_comment
+      - reviewed_at
+      - version
+      - created_at
+      - updated_at
+      title: RecordView
+    PartCSrFormatRecordDeleted:
+      properties:
+        status:
+          type: integer
+          title: Status
+          description: HTTP 상태 코드
+          default: 200
+        code:
+          type: string
+          title: Code
+          description: 비즈니스 결과/에러 코드
+          default: SUCCESS
+        message:
+          type: string
+          title: Message
+          description: 응답 메시지
+          default: 요청이 성공적으로 처리되었습니다.
+        data:
+          description: 응답 데이터 페이로드
+          nullable: true
+          allOf:
+          - $ref: '#/components/schemas/PartCRecordDeleted'
+        metadata:
+          title: Metadata
+          description: 페이징 또는 부가 메타데이터
+          nullable: true
+          anyOf:
+          - $ref: '#/components/schemas/PageMetadata'
+          - additionalProperties: true
+            type: object
+        status_code:
+          type: integer
+          title: Status Code
+          description: HTTP 상태 코드 (레거시 호환)
+          default: 200
+        success:
+          type: boolean
+          title: Success
+          description: 성공 여부
+          default: true
+        error:
+          description: 실패 시 에러 객체
+          nullable: true
+          allOf:
+          - $ref: '#/components/schemas/ErrorDetail'
+      type: object
+      title: SrFormat[RecordDeleted]
+    PartCSrFormatRecordList:
+      properties:
+        status:
+          type: integer
+          title: Status
+          description: HTTP 상태 코드
+          default: 200
+        code:
+          type: string
+          title: Code
+          description: 비즈니스 결과/에러 코드
+          default: SUCCESS
+        message:
+          type: string
+          title: Message
+          description: 응답 메시지
+          default: 요청이 성공적으로 처리되었습니다.
+        data:
+          description: 응답 데이터 페이로드
+          nullable: true
+          allOf:
+          - $ref: '#/components/schemas/PartCRecordList'
+        metadata:
+          title: Metadata
+          description: 페이징 또는 부가 메타데이터
+          nullable: true
+          anyOf:
+          - $ref: '#/components/schemas/PageMetadata'
+          - additionalProperties: true
+            type: object
+        status_code:
+          type: integer
+          title: Status Code
+          description: HTTP 상태 코드 (레거시 호환)
+          default: 200
+        success:
+          type: boolean
+          title: Success
+          description: 성공 여부
+          default: true
+        error:
+          description: 실패 시 에러 객체
+          nullable: true
+          allOf:
+          - $ref: '#/components/schemas/ErrorDetail'
+      type: object
+      title: SrFormat[RecordList]
+    PartCSrFormatRecordView:
+      properties:
+        status:
+          type: integer
+          title: Status
+          description: HTTP 상태 코드
+          default: 200
+        code:
+          type: string
+          title: Code
+          description: 비즈니스 결과/에러 코드
+          default: SUCCESS
+        message:
+          type: string
+          title: Message
+          description: 응답 메시지
+          default: 요청이 성공적으로 처리되었습니다.
+        data:
+          description: 응답 데이터 페이로드
+          nullable: true
+          allOf:
+          - $ref: '#/components/schemas/PartCRecordView'
+        metadata:
+          title: Metadata
+          description: 페이징 또는 부가 메타데이터
+          nullable: true
+          anyOf:
+          - $ref: '#/components/schemas/PageMetadata'
+          - additionalProperties: true
+            type: object
+        status_code:
+          type: integer
+          title: Status Code
+          description: HTTP 상태 코드 (레거시 호환)
+          default: 200
+        success:
+          type: boolean
+          title: Success
+          description: 성공 여부
+          default: true
+        error:
+          description: 실패 시 에러 객체
+          nullable: true
+          allOf:
+          - $ref: '#/components/schemas/ErrorDetail'
+      type: object
+      title: SrFormat[RecordView]
 paths:
   /auth/login:
     post:
@@ -4526,228 +4978,273 @@ paths:
       description: 계정별 전체 요청 60회/분, 변경 20회/분. 조회·변경은 소유권/실제 연도별 학급 인가 및 감사 로그를 적용합니다.
   /volunteer/records:
     post:
-      tags: *id007
-      summary: 봉사활동 사후 확인서 제출 / 실적 신청
-      description: 승인된 사전 계획서 기반 또는 1365/VMS 포털 봉사 확인서를 첨부하여 봉사시간 인정을 신청합니다. 일일 상한(평일
-        2h/최대8h, 휴일 8h) 및 교내 도우미 학기당 20h 상한 검증을 통과해야 합니다.
+      tags:
+      - Part C - Volunteer & Points
+      summary: Create Record
+      security:
+      - BearerAuth: []
       requestBody:
         required: true
         content:
           multipart/form-data:
             schema:
-              type: object
-              properties:
-                plan_id:
-                  type: integer
-                  nullable: true
-                  description: 비포털 연계 시 승인된 사전 계획서 ID
-                title:
-                  type: string
-                  example: 지역 아동센터 코딩 멘토링 봉사
-                location_type:
-                  type: string
-                  enum:
-                  - INSCHOOL
-                  - OUTSCHOOL
-                  example: OUTSCHOOL
-                category:
-                  type: string
-                  enum:
-                  - GENERAL
-                  - ASSISTANT
-                  - DISCIPLINARY
-                  - OTHER
-                  default: GENERAL
-                assistant_type:
-                  type: string
-                  enum:
-                  - MEAL
-                  - BROADCAST
-                  - LIBRARY
-                  - ENV
-                  - NONE
-                  default: NONE
-                organization:
-                  type: string
-                  example: 부산강서구아동복지센터
-                activity_date:
-                  type: string
-                  format: date
-                  example: '2026-04-10'
-                applied_hours:
-                  type: number
-                  example: 4.0
-                is_holiday:
-                  type: boolean
-                  default: false
-                has_no_classes:
-                  type: boolean
-                  default: false
-                special_reason:
-                  type: string
-                  nullable: true
-                confirmation_number:
-                  type: string
-                  nullable: true
-                  example: 1365-2026-0410-0981
-                activity_content:
-                  type: string
-                  example: 초등학생 대상 스크래치 실습 4시간 지도 완료
-                file:
-                  type: string
-                  format: binary
-                  description: 확인서 증빙 파일 (최대 50MB)
-              required:
-              - title
-              - location_type
-              - organization
-              - activity_date
-              - applied_hours
+              $ref: '#/components/schemas/PartCRecordCreate'
       responses:
         '201':
-          description: 확인서 제출 완료
+          description: Successful Response
           content:
             application/json:
-              schema: *id008
+              schema:
+                $ref: '#/components/schemas/PartCSrFormatRecordView'
         '400':
           $ref: '#/components/responses/BadRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '503':
-          $ref: '#/components/responses/ServiceUnavailable'
-    get:
-      tags: *id007
-      summary: 봉사활동 실적 목록 조회
-      description: 학생 본인 또는 교사가 학생들의 봉사활동 실적 및 승인 내역을 조회합니다.
-      parameters:
-      - $ref: '#/components/parameters/YearParam'
-      - name: semester
-        in: query
-        required: false
-        schema:
-          type: integer
-          enum:
-          - 1
-          - 2
-      - name: status
-        in: query
-        required: false
-        schema:
-          type: string
-          enum:
-          - SUBMITTED
-          - APPROVED
-          - REJECTED
-          - CANCELLED
-      - name: category
-        in: query
-        required: false
-        schema:
-          type: string
-          enum:
-          - GENERAL
-          - ASSISTANT
-          - DISCIPLINARY
-          - OTHER
-      - $ref: '#/components/parameters/PageParam'
-      - $ref: '#/components/parameters/SizeParam'
-      responses:
-        '200':
-          description: 실적 목록 조회 성공
-          content:
-            application/json:
-              schema: *id008
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '503':
-          $ref: '#/components/responses/ServiceUnavailable'
-  /volunteer/records/{record_id}:
-    get:
-      tags: *id007
-      summary: 봉사활동 실적 단건 상세 조회
-      description: 특정 봉사 실적의 신청 시간, 승인 시간, 확인서 파일, 상한 검증 내역 및 version을 조회합니다.
-      parameters:
-      - $ref: '#/components/parameters/RecordIdPath'
-      responses:
-        '200':
-          description: 실적 상세 조회 성공
-          content:
-            application/json:
-              schema: *id008
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimitExceeded'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
-    patch:
-      tags: *id007
-      summary: 봉사활동 대기 건 수정
-      description: 대기(SUBMITTED) 상태의 봉사활동 신청 건에 대해 학생이 시간, 일자, 내용을 수정합니다.
+        '500':
+          description: 내부 오류/감사 기록 실패. COMMIT 결과 불확실 시 첨부 보존.
+      description: 'VOL-07~11 구현: DB 명칭 volunteer_id/title/applied_hours/SUBMITTED 사용. account 요청 예산은 계획서와 공유합니다.
+        조회/변경은 소유권/실제 학년도별 학급 인가 및 감사 로그를 적용합니다.'
+    get:
+      tags:
+      - Part C - Volunteer & Points
+      summary: List Records
+      security:
+      - BearerAuth: []
       parameters:
-      - $ref: '#/components/parameters/RecordIdPath'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                title:
-                  type: string
-                applied_hours:
-                  type: number
-                activity_content:
-                  type: string
-                version:
-                  type: integer
-              required:
-              - version
+      - name: student_id
+        in: query
+        required: false
+        schema:
+          title: Student Id
+          nullable: true
+          type: integer
+          maximum: 2147483647
+          minimum: 1
+      - name: status
+        in: query
+        required: false
+        schema:
+          title: Status
+          nullable: true
+          enum:
+          - PENDING
+          - SUBMITTED
+          - APPROVED
+          - REJECTED
+          - CANCELLED
+          type: string
+      - name: source
+        in: query
+        required: false
+        schema:
+          title: Source
+          nullable: true
+          enum:
+          - STUDENT
+          - TEACHER
+          - EXCEL_1365
+          - EXCEL_NEIS
+          type: string
+      - name: year
+        in: query
+        required: false
+        schema:
+          title: Year
+          nullable: true
+          type: integer
+          maximum: 9998
+          minimum: 1900
+      - name: semester
+        in: query
+        required: false
+        schema:
+          title: Semester
+          nullable: true
+          type: integer
+          maximum: 2
+          minimum: 1
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 10000
+          minimum: 1
+          default: 1
+          title: Page
+      - name: size
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 1
+          default: 20
+          title: Size
       responses:
         '200':
-          description: 수정 완료
+          description: Successful Response
           content:
             application/json:
-              schema: *id008
+              schema:
+                $ref: '#/components/schemas/PartCSrFormatRecordList'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
-        '409':
-          $ref: '#/components/responses/OptimisticLockConflict'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimitExceeded'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
-    delete:
-      tags: *id007
-      summary: 봉사활동 대기 건 삭제
-      description: 대기(SUBMITTED) 상태의 봉사활동 신청 건을 삭제합니다.
+        '500':
+          description: 내부 오류/감사 기록 실패. COMMIT 결과 불확실 시 첨부 보존.
+      description: 'VOL-07~11 구현: DB 명칭 volunteer_id/title/applied_hours/SUBMITTED 사용. account 요청 예산은 계획서와 공유합니다.
+        조회/변경은 소유권/실제 학년도별 학급 인가 및 감사 로그를 적용합니다.'
+  /volunteer/records/{record_id}:
+    get:
+      tags:
+      - Part C - Volunteer & Points
+      summary: Get Record
+      security:
+      - BearerAuth: []
       parameters:
-      - $ref: '#/components/parameters/RecordIdPath'
+      - name: record_id
+        in: path
+        required: true
+        schema:
+          type: integer
+          maximum: 2147483647
+          minimum: 1
+          title: Record Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PartCSrFormatRecordView'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimitExceeded'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          description: 내부 오류/감사 기록 실패. COMMIT 결과 불확실 시 첨부 보존.
+      description: 'VOL-07~11 구현: DB 명칭 volunteer_id/title/applied_hours/SUBMITTED 사용. account 요청 예산은 계획서와 공유합니다.
+        조회/변경은 소유권/실제 학년도별 학급 인가 및 감사 로그를 적용합니다.'
+    patch:
+      tags:
+      - Part C - Volunteer & Points
+      summary: Update Record
+      security:
+      - BearerAuth: []
+      parameters:
+      - name: record_id
+        in: path
+        required: true
+        schema:
+          type: integer
+          maximum: 2147483647
+          minimum: 1
+          title: Record Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PartCRecordUpdate'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PartCSrFormatRecordView'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimitExceeded'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '409':
+          $ref: '#/components/responses/OptimisticLockConflict'
+        '500':
+          description: 내부 오류/감사 기록 실패. COMMIT 결과 불확실 시 첨부 보존.
+      description: 'VOL-07~11 구현: DB 명칭 volunteer_id/title/applied_hours/SUBMITTED 사용. account 요청 예산은 계획서와 공유합니다.
+        조회/변경은 소유권/실제 학년도별 학급 인가 및 감사 로그를 적용합니다.'
+    delete:
+      tags:
+      - Part C - Volunteer & Points
+      summary: Delete Record
+      security:
+      - BearerAuth: []
+      parameters:
+      - name: record_id
+        in: path
+        required: true
+        schema:
+          type: integer
+          maximum: 2147483647
+          minimum: 1
+          title: Record Id
       - name: version
         in: query
         required: true
         schema:
           type: integer
+          maximum: 2147483647
+          minimum: 1
+          title: Version
       responses:
         '200':
-          description: 삭제 성공
+          description: Successful Response
           content:
             application/json:
-              schema: *id008
+              schema:
+                $ref: '#/components/schemas/PartCSrFormatRecordDeleted'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
-        '409':
-          $ref: '#/components/responses/OptimisticLockConflict'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimitExceeded'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+        '409':
+          $ref: '#/components/responses/OptimisticLockConflict'
+        '500':
+          description: 내부 오류/감사 기록 실패. COMMIT 결과 불확실 시 첨부 보존.
+      description: 'VOL-07~11 구현: DB 명칭 volunteer_id/title/applied_hours/SUBMITTED 사용. account 요청 예산은 계획서와 공유합니다.
+        조회/변경은 소유권/실제 학년도별 학급 인가 및 감사 로그를 적용합니다.'
   /volunteer/records/{record_id}/download-ticket:
     post:
       tags: *id007
