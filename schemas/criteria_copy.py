@@ -4,7 +4,7 @@ from pydantic import Field
 
 from schemas.common import StrictBaseModel
 
-Year = Annotated[int, Field(ge=1000, le=9999)]
+Year = Annotated[int, Field(ge=1000, le=9998)]
 
 
 class CopyResult(StrictBaseModel):
