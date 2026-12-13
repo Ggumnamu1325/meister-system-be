@@ -10,7 +10,7 @@ def upgrade():
     op.execute("""ALTER TABLE academic_years
         ADD COLUMN created_at DATETIME NULL,
         ADD UNIQUE INDEX uq_single_active ((CASE WHEN status='ACTIVE' THEN 1 ELSE NULL END))""")
-    op.execute("ALTER TABLE academic_years ALTER COLUMN created_at SET DEFAULT CURRENT_TIMESTAMP")
+    op.execute("ALTER TABLE academic_years MODIFY COLUMN created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP")
 
 
 def downgrade():
