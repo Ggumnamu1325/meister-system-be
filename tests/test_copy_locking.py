@@ -2,6 +2,7 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from asyncmy.errors import InterfaceError
 
 from services.calculator import copy_criteria_from_year
 
@@ -57,3 +58,17 @@ async def test_copy_without_actor_still_audits_and_audit_failure_rolls_back(monk
     assert audit.await_args.kwargs["details"] == {"source_year": 2025, "target_year": 2026}
     conn.rollback.assert_awaited_once()
     conn.commit.assert_not_awaited()
+
+
+@pytest.mark.security
+async def test_cancel_preserved_when_driver_has_already_closed_connection():
+    conn = MagicMock()
+    conn.autocommit = AsyncMock()
+    conn.rollback = AsyncMock(side_effect=InterfaceError("Cancelled during execution"))
+    cur = MagicMock()
+    cur.execute = AsyncMock(side_effect=asyncio.CancelledError())
+    conn.cursor.return_value.__aenter__ = AsyncMock(return_value=cur)
+    conn.cursor.return_value.__aexit__ = AsyncMock(return_value=False)
+    with pytest.raises(asyncio.CancelledError):
+        await copy_criteria_from_year(conn, 2025, 2026)
+    conn.close.assert_called_once()
