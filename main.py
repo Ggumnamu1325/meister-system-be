@@ -11,6 +11,7 @@ from typing import Any
 
 from fastapi import Depends, FastAPI
 
+import routers.thresholds
 from core.circuit_breaker import StrictRedisWrapper
 from core.config import get_settings
 from core.database import close_pools, get_db, get_redis, init_pools
@@ -87,4 +88,5 @@ async def readiness_check(
 
 app.include_router(auth_router, prefix="/api/v2")
 app.include_router(uploads_router, prefix="/api/v2")
+app.include_router(routers.thresholds.router, prefix="/api/v2")
 app.include_router(system_router, prefix="/api/v2")

@@ -1530,6 +1530,10 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
   - `503 SERVICE_UNAVAILABLE`: 서버 내부 DB 장애
 
 ### [YRC-10] 학년·영역별 동적 등급(S/A/B) 급간 조회
+
+- YRC-11은 OpenAPI 비율 형식과 아래 등급별 형식을 각각 지원한다. 아래 min_score는 영역 만점 대비 백분율이다. max_score는 겹침 검증에 사용하며 판정은 하한을 높은 순서대로 적용한다. DB에 별도로 설정된 절대점수 조건은 유지한다.
+- 관리자 전용 `DELETE /api/v2/criteria/grade-thresholds/{area_id}?year=2026&grade=2`는 해당 급간만 제거한다. 누락 시 services.thresholds.evaluate_grade는 409로 판정을 중지하며 PUT으로 복구할 수 있다.
+
 - **Method & Path**: `GET /api/v2/criteria/grade-thresholds`
 - **인가(RBAC)**: 로그인 사용자 전원
 - **Query Parameters**: `year` (int), `grade` (int, 1~3)
