@@ -7,6 +7,7 @@ PARTC_MYSQL_CONFIG에는 테스트 전용 DB 접속 JSON 파일 경로를 지정
 import asyncio
 import json
 import os
+from contextlib import asynccontextmanager
 from pathlib import Path
 from uuid import uuid4
 
@@ -30,6 +31,18 @@ async def test_mysql_plan_lifecycle_scope_concurrency_and_audit_rollback(redis_w
     cfg = json.loads(Path(filename).read_text())
     if cfg.get("db") != "partc_test" or cfg.get("host") != "127.0.0.1":
         pytest.fail("Only isolated loopback partc_test databases are supported")
+
+    @asynccontextmanager
+    async def database():
+        conn = await asyncmy.connect(**cfg, autocommit=True)
+        try:
+            async with conn.cursor() as cur:
+                await cur.execute("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED")
+                await cur.execute("SET time_zone = '+00:00'")
+            yield conn
+        finally:
+            conn.close()
+
     first = await asyncmy.connect(**cfg, autocommit=True)
     second = await asyncmy.connect(**cfg, autocommit=True)
     uuids = [str(uuid4()) for _ in range(3)]
@@ -101,8 +114,8 @@ async def test_mysql_plan_lifecycle_scope_concurrency_and_audit_rollback(redis_w
             estimated_hours="2",
             plan_content="Test Plan",
         )
-        plan = await service.create_plan(first, student, payload, redis_wrapper)
-        other_plan = await service.create_plan(first, other, payload, redis_wrapper)
+        plan = await service.create_plan(database, student, payload, redis_wrapper)
+        other_plan = await service.create_plan(database, other, payload, redis_wrapper)
         listing = await service.list_plans(first, teacher, PaginationParams(), student_id=None, status=None, year=2026)
         assert listing.total == 1 and [p.plan_id for p in listing.items] == [plan.plan_id]
         with pytest.raises(AppException) as denied:

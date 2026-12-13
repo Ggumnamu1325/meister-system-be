@@ -7,14 +7,14 @@ from typing import Any
 from asyncmy.cursors import DictCursor
 
 from core.audit import write_audit_log
-from core.authorization import Actor, authorize_student_access, resolve_teacher_scope
+from core.authorization import Actor, authenticate_bearer_token, authorize_student_access, resolve_teacher_scope
 from core.circuit_breaker import StrictRedisWrapper
 from core.exceptions import AppException, ErrorCode
 from core.optimistic_lock import assert_optimistic_lock
 from core.pagination import PaginationParams
-from core.storage import delete_upload_files_safely
 from schemas.volunteer_plans import PlanCreate, PlanDeleted, PlanList, PlanReview, PlanUpdate, PlanView
-from services.volunteer_uploads import save_plan_attachment
+from services.volunteer_db import PlanDatabase
+from services.volunteer_uploads import discard_plan_attachment, save_plan_attachment
 from services.volunteer_validation import validate_plan_hours
 
 
@@ -98,13 +98,20 @@ def _validate(row: dict) -> None:
     )
 
 
-async def _active_year(conn: Any, year_id: int | None = None) -> dict:
+async def _active_year(conn: Any, year_id: int | None = None, *, lock: bool = True) -> dict:
     async with conn.cursor(cursor=DictCursor) as cur:
-        await cur.execute(
-            """SELECT year_id, year FROM academic_years
-               WHERE status = 'ACTIVE' AND (%s IS NULL OR year_id = %s) FOR SHARE""",
-            (year_id, year_id),
-        )
+        if lock:
+            await cur.execute(
+                """SELECT year_id, year FROM academic_years
+                   WHERE status = 'ACTIVE' AND (%s IS NULL OR year_id = %s) FOR SHARE""",
+                (year_id, year_id),
+            )
+        else:
+            await cur.execute(
+                """SELECT year_id, year FROM academic_years
+                   WHERE status = 'ACTIVE' AND (%s IS NULL OR year_id = %s)""",
+                (year_id, year_id),
+            )
         rows = await cur.fetchall()
     if len(rows) != 1:
         raise AppException(ErrorCode.INACTIVE_YEAR)
@@ -126,53 +133,64 @@ async def _eligible_student(conn: Any, student_id: int, year_id: int) -> None:
             raise AppException(ErrorCode.FORBIDDEN)
 
 
-async def create_plan(conn: Any, actor: Actor, payload: PlanCreate, redis: StrictRedisWrapper) -> PlanView:
+async def create_plan(database: PlanDatabase, actor: Actor, payload: PlanCreate, redis: StrictRedisWrapper) -> PlanView:
     if actor.role != "student" or actor.student_id is None:
         raise AppException(ErrorCode.FORBIDDEN)
-    await authorize_student_access(actor, actor.student_id, conn, action="student_submit")
     _validate(payload.model_dump())
+    # 사전 검사도 비잠금 SELECT이며, 파일 처리 전 커넥션을 반환합니다.
+    async with database() as conn:
+        await authorize_student_access(actor, actor.student_id, conn, action="student_submit")
+        expected_year = await _active_year(conn, lock=False)
+    school_year = int(expected_year["year"])
+    if not date(school_year, 3, 1) <= payload.start_date <= payload.end_date < date(school_year + 1, 3, 1):
+        raise AppException(ErrorCode.VALIDATION_ERROR, "활동 기간은 활성 학년도 안에 있어야 합니다.")
     saved = None
     try:
-        async with _transaction(conn):
-            year = await _active_year(conn)
-            await _eligible_student(conn, actor.student_id, year["year_id"])
-            async with conn.cursor(cursor=DictCursor) as cur:
-                school_year = int(year["year"])
-                if not date(school_year, 3, 1) <= payload.start_date <= payload.end_date < date(school_year + 1, 3, 1):
-                    raise AppException(ErrorCode.VALIDATION_ERROR, "활동 기간은 활성 학년도 안에 있어야 합니다.")
-                if payload.file is not None:
-                    saved = await save_plan_attachment(payload.file, actor, redis)
-                await cur.execute(
-                    """INSERT INTO volunteer_plans
-                       (student_id, year_id, title, location_type, category, organization,
-                        start_date, end_date, estimated_hours, is_holiday, has_no_classes,
-                        special_reason, plan_content, file_path, original_filename)
-                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
-                    (
-                        actor.student_id,
-                        year["year_id"],
-                        payload.title,
-                        payload.location_type,
-                        payload.category,
-                        payload.organization,
-                        payload.start_date,
-                        payload.end_date,
-                        payload.estimated_hours,
-                        payload.is_holiday,
-                        payload.has_no_classes,
-                        payload.special_reason,
-                        payload.plan_content,
-                        saved["file_path"] if saved else None,
-                        saved["original_filename"] if saved else None,
-                    ),
-                )
-                plan_id = int(cur.lastrowid)
-            await _audit(conn, actor, "VOLUNTEER_PLAN_CREATE", plan_id)
-            result = _view(await _fetch(conn, plan_id))
+        if payload.file is not None:
+            saved = await save_plan_attachment(payload.file, actor, redis)
+        async with database() as conn:
+            # 긴 파일 처리 중 세션이 폐기되거나 역할이 바뀌었을 수 있습니다.
+            # Redis 및 인증 DB 재조회도 쓰기 트랜잭션 시작 전에 끝냅니다.
+            if actor.token:
+                actor = await authenticate_bearer_token(token=actor.token, conn=conn, redis=redis)
+            if actor.role != "student" or actor.student_id is None:
+                raise AppException(ErrorCode.FORBIDDEN)
+            async with _transaction(conn):
+                year = await _active_year(conn, expected_year["year_id"])
+                await _eligible_student(conn, actor.student_id, year["year_id"])
+                async with conn.cursor(cursor=DictCursor) as cur:
+                    await cur.execute(
+                        """INSERT INTO volunteer_plans
+                           (student_id, year_id, title, location_type, category, organization,
+                            start_date, end_date, estimated_hours, is_holiday, has_no_classes,
+                            special_reason, plan_content, file_path, original_filename)
+                           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                        (
+                            actor.student_id,
+                            year["year_id"],
+                            payload.title,
+                            payload.location_type,
+                            payload.category,
+                            payload.organization,
+                            payload.start_date,
+                            payload.end_date,
+                            payload.estimated_hours,
+                            payload.is_holiday,
+                            payload.has_no_classes,
+                            payload.special_reason,
+                            payload.plan_content,
+                            saved["file_path"] if saved else None,
+                            saved["original_filename"] if saved else None,
+                        ),
+                    )
+                    plan_id = int(cur.lastrowid)
+                await _audit(conn, actor, "VOLUNTEER_PLAN_CREATE", plan_id)
+                result = _view(await _fetch(conn, plan_id))
         return result
     except BaseException:
+        # DB 세션/락을 먼저 반환하고 파일 삭제와 단회 쿼터 환급을 수행합니다.
         if saved is not None:
-            await delete_upload_files_safely([saved["file_path"]])
+            await discard_plan_attachment(saved, actor, redis)
         raise
 
 

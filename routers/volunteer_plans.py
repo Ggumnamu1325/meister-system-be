@@ -2,9 +2,17 @@
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Form, Path, Query
+from fastapi import APIRouter, Depends, Form, Path, Query, Request
+from fastapi.security import HTTPAuthorizationCredentials
 
-from core.authorization import Actor, authorize_student_access, require_roles
+from core.authorization import (
+    Actor,
+    authorize_student_access,
+    get_current_user,
+    http_bearer,
+    require_roles,
+    require_student,
+)
 from core.circuit_breaker import StrictRedisWrapper
 from core.database import get_db, get_redis
 from core.pagination import PaginationParams, build_page_metadata
@@ -19,11 +27,27 @@ from schemas.volunteer_plans import (
     PlanView,
 )
 from services import volunteer_plans as service
+from services.volunteer_db import PlanDatabase, plan_database
 
 volunteer_plans_router = APIRouter(prefix="/volunteer/plans", tags=["Part C - Volunteer & Points"])
 Db = Annotated[Any, Depends(get_db)]
 Redis = Annotated[StrictRedisWrapper, Depends(get_redis)]
 PlanId = Annotated[int, Path(ge=1, le=2147483647)]
+
+
+def get_plan_database() -> PlanDatabase:
+    return plan_database
+
+
+async def require_plan_submitter(
+    request: Request,
+    redis: Redis,
+    database: Annotated[PlanDatabase, Depends(get_plan_database)],
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(http_bearer)],
+) -> Actor:
+    async with database() as conn:
+        actor = await get_current_user(request=request, credentials=credentials, conn=conn, redis=redis)
+        return await require_student(actor=actor)
 
 
 async def _authorize(conn: Any, actor: Actor, plan_id: int) -> None:
@@ -33,12 +57,12 @@ async def _authorize(conn: Any, actor: Actor, plan_id: int) -> None:
 
 @volunteer_plans_router.post("", status_code=201, response_model=SrFormat[PlanView])
 async def create_plan(
-    actor: Annotated[Actor, Depends(require_roles("student"))],
-    conn: Db,
+    actor: Annotated[Actor, Depends(require_plan_submitter)],
+    database: Annotated[PlanDatabase, Depends(get_plan_database)],
     redis: Redis,
     payload: Annotated[PlanCreate, Form(media_type="multipart/form-data")],
 ) -> SrFormat[PlanView]:
-    data = await service.create_plan(conn, actor, payload, redis)
+    data = await service.create_plan(database, actor, payload, redis)
     return SrFormat[PlanView].ok(data=data, status_code=201, message="봉사활동 사전 계획서가 제출되었습니다.")
 
 

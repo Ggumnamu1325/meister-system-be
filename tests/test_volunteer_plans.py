@@ -1,6 +1,8 @@
 """VOL-01~06 HTTP 계약·인가·트랜잭션 회귀 테스트 (실제 인증 코어 사용)."""
 
+import asyncio
 import copy
+from contextlib import asynccontextmanager
 from datetime import date, datetime
 from decimal import Decimal
 
@@ -14,6 +16,7 @@ from core.database import get_db, get_redis
 from core.exceptions import AppException, ErrorCode
 from core.security import create_access_token
 from main import app
+from routers.volunteer_plans import get_plan_database
 from services.volunteer_validation import validate_plan_hours
 
 BASE = "/api/v2/volunteer/plans"
@@ -193,7 +196,7 @@ def plan_conn(db_state):
 
 
 @pytest_asyncio.fixture
-async def client(plan_conn, redis_wrapper, tmp_path, monkeypatch):
+async def client(plan_conn, redis_wrapper, raw_redis, tmp_path, monkeypatch):
     cfg = get_settings()
     monkeypatch.setattr(cfg, "UPLOAD_ROOT", str(tmp_path))
     monkeypatch.setattr(cfg, "UPLOAD_DIR", str(tmp_path))
@@ -204,6 +207,43 @@ async def client(plan_conn, redis_wrapper, tmp_path, monkeypatch):
     async def redis():
         yield redis_wrapper
 
+    plan_conn.sessions = 0
+
+    @asynccontextmanager
+    async def database():
+        plan_conn.sessions += 1
+        try:
+            yield plan_conn
+        finally:
+            plan_conn.sessions -= 1
+
+    original_eval = raw_redis.eval
+    lua_lock = asyncio.Lock()
+
+    async def eval_plan_quota(script, numkeys, *args):
+        raw_redis._maybe_fail()
+        async with lua_lock:
+            if "PLAN_UPLOAD_RESERVE" in script:
+                key, receipt, amount, limit, ttl = args
+                result = await original_eval(script, 1, key, amount, limit, ttl)
+                if result >= 0:
+                    raw_redis._store[receipt] = (str(amount), raw_redis._store[key][1])
+                return result
+            if "PLAN_UPLOAD_REFUND" in script:
+                key, receipt = args
+                raw_redis._purge_if_expired(receipt)
+                value = raw_redis._store.pop(receipt, None)
+                if value is None:
+                    return 0
+                raw_redis._purge_if_expired(key)
+                if key in raw_redis._store:
+                    current, exp = raw_redis._store[key]
+                    raw_redis._store[key] = (str(max(0, int(current) - int(value[0]))), exp)
+                return 1
+            return await original_eval(script, numkeys, *args)
+
+    monkeypatch.setattr(raw_redis, "eval", eval_plan_quota)
+    app.dependency_overrides[get_plan_database] = lambda: database
     app.dependency_overrides[get_db] = db
     app.dependency_overrides[get_redis] = redis
     try:
@@ -523,3 +563,33 @@ def test_part_c_openapi_contract_matches_implemented_operations():
     assert "version" in schemas["PartCPlanReview"]["required"]
     assert "DISCIPLINARY" not in schemas["PartCPlanCreate"]["properties"]["category"]["enum"]
     assert "attachment_path" in schemas["PartCPlanView"]["properties"]
+
+
+@pytest.mark.security
+async def test_attachment_io_has_no_db_session_or_transaction(client, db_state, plan_conn, monkeypatch):
+    from services import volunteer_plans as service
+
+    actual = service.save_plan_attachment
+    observed = []
+
+    async def outside_database(*args):
+        observed.append((plan_conn.sessions, plan_conn._autocommit))
+        return await actual(*args)
+
+    monkeypatch.setattr(service, "save_plan_attachment", outside_database)
+    r = await client.post(BASE, headers=headers(db_state), data=form(), files={"file": ("plan.txt", b"plan")})
+    assert r.status_code == 201, r.text
+    assert observed == [(0, True)]
+
+
+@pytest.mark.security
+async def test_failed_creation_refunds_only_own_bytes(client, db_state, plan_conn, raw_redis, tmp_path):
+    user = next(u for u in db_state.users if u["id"] == "student21")
+    key = "quota:upload:bytes:" + user["uuid"]
+    await raw_redis.set(key, "100")
+    plan_conn.fail_audit = True
+    r = await client.post(BASE, headers=headers(db_state), data=form(), files={"file": ("plan.txt", b"plan")})
+    assert r.status_code == 500
+    assert await raw_redis.get(key) == "100"
+    assert not [p for p in tmp_path.rglob("*") if p.is_file()]
+    assert not db_state.volunteer_plans
