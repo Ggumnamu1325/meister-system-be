@@ -27,3 +27,33 @@ async def test_lock_order_and_cancelled_copy_rolls_back(source, target):
     conn.rollback.assert_awaited_once()
     conn.commit.assert_not_awaited()
     conn.autocommit.assert_awaited_with(True)
+
+
+@pytest.mark.security
+async def test_copy_without_actor_still_audits_and_audit_failure_rolls_back(monkeypatch):
+    conn = MagicMock()
+    conn.autocommit, conn.commit, conn.rollback = AsyncMock(), AsyncMock(), AsyncMock()
+    cur = MagicMock(lastrowid=7)
+    cur.execute = AsyncMock()
+    cur.fetchone = AsyncMock(
+        side_effect=[{"year_id": 1, "status": "CLOSED"}, {"year_id": 2, "status": "GRACE_PERIOD"}, None, None, None]
+    )
+    cur.fetchall = AsyncMock(
+        side_effect=[
+            [{"area_id": 1, "grade": 0, "name": "영역", "ratio_pct": 100, "max_score": 100, "display_order": 1}],
+            [],
+            [],
+            [],
+        ]
+    )
+    conn.cursor.return_value.__aenter__ = AsyncMock(return_value=cur)
+    conn.cursor.return_value.__aexit__ = AsyncMock(return_value=False)
+    audit = AsyncMock(side_effect=RuntimeError("audit failure"))
+    monkeypatch.setattr("services.calculator.record_audit_log", audit)
+    with pytest.raises(RuntimeError):
+        await copy_criteria_from_year(conn, 2025, 2026)
+    assert audit.await_args.kwargs["actor"] is None
+    assert audit.await_args.kwargs["target_id"] == 2026
+    assert audit.await_args.kwargs["details"] == {"source_year": 2025, "target_year": 2026}
+    conn.rollback.assert_awaited_once()
+    conn.commit.assert_not_awaited()

@@ -17,7 +17,7 @@ from collections.abc import Sequence
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
-from core.audit import write_audit_log
+from core.audit import record_audit_log
 from core.exceptions import AppException, ErrorCode
 
 try:
@@ -930,6 +930,9 @@ async def copy_criteria_from_year(
     source_year: int,
     target_year: int,
     actor_uuid: str | None = None,
+    *,
+    actor: Any | None = None,
+    ip_address: str | None = None,
 ) -> dict[str, Any]:
     """
     V2 단일 트랜잭션 기준표 복제 (Bug 7 해결):
@@ -1227,10 +1230,12 @@ async def copy_criteria_from_year(
                 (src_year_id, tgt_year_id),
             )
 
-        if actor_uuid:
-            await write_audit_log(conn, actor_uuid=actor_uuid, actor_role="admin", action_type="COPY_CRITERIA",
-                                  target_type="academic_years", target_id=tgt_year_id,
-                                  details={"source_year": source_year}, raise_on_error=True)
+        audit_actor = actor if actor is not None else ({"uuid": actor_uuid, "role": "system"} if actor_uuid else None)
+        await record_audit_log(
+            conn, actor=audit_actor, action_type="COPY_CRITERIA", target_type="academic_years",
+            target_id=target_year, ip_address=ip_address,
+            details={"source_year": source_year, "target_year": target_year}, raise_on_error=True,
+        )
         await conn.commit()
     except BaseException:
         await conn.rollback()
