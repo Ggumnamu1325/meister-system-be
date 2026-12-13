@@ -1227,6 +1227,9 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
   - `503 SERVICE_UNAVAILABLE`: 일시적 데이터베이스 연결 오류
 
 ### [YRC-04] 이전 학년도 평가 기준 전체 복제 (Bug 7 해결)
+
+- 마감 연도는 복제 원본으로만 사용할 수 있다. 교사 매핑은 폐지되어 복제 건수가 0이다.
+
 - **Method & Path**: `POST /api/v2/years/{target_year}/copy-from/{source_year}`
 - **인가(RBAC)**: 관리자 전용
 - **Path Parameters**:
