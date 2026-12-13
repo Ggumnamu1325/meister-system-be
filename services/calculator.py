@@ -17,6 +17,7 @@ from collections.abc import Sequence
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
+from core.audit import write_audit_log
 from core.exceptions import AppException, ErrorCode
 
 try:
@@ -943,7 +944,7 @@ async def copy_criteria_from_year(
     try:
         async with conn.cursor(**cursor_kwargs) as cur:
             await cur.execute(
-                "SELECT year_id FROM academic_years WHERE year = %s LIMIT 1",
+                "SELECT year_id, status FROM academic_years WHERE year = %s LIMIT 1 FOR UPDATE",
                 (source_year,),
             )
             src_row = await cur.fetchone()
@@ -953,12 +954,14 @@ async def copy_criteria_from_year(
 
             # DATA-01: 동시 복제 레이스 컨디션 방지를 위해 대상 학년도 행을 FOR UPDATE로 잠금
             await cur.execute(
-                "SELECT year_id FROM academic_years WHERE year = %s LIMIT 1 FOR UPDATE",
+                "SELECT year_id, status FROM academic_years WHERE year = %s LIMIT 1 FOR UPDATE",
                 (target_year,),
             )
             tgt_row = await cur.fetchone()
             if not tgt_row:
                 raise AppException(ErrorCode.NOT_FOUND, f"대상 학년도({target_year})를 찾을 수 없습니다.")
+            if tgt_row["status"] == "CLOSED":
+                raise AppException(ErrorCode.INACTIVE_YEAR)
             tgt_year_id = int(tgt_row["year_id"])
 
             await cur.execute(
@@ -1224,6 +1227,10 @@ async def copy_criteria_from_year(
                 (src_year_id, tgt_year_id),
             )
 
+        if actor_uuid:
+            await write_audit_log(conn, actor_uuid=actor_uuid, actor_role="admin", action_type="COPY_CRITERIA",
+                                  target_type="academic_years", target_id=tgt_year_id,
+                                  details={"source_year": source_year}, raise_on_error=True)
         await conn.commit()
     except Exception:
         await conn.rollback()
