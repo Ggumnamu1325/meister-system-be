@@ -68,6 +68,8 @@ async def threshold_views(conn, year, grade):
 
 
 async def evaluate_grade(conn, year, grade, areas, submissions, merits, **kwargs):
+    if isinstance(grade, bool) or not isinstance(grade, int) or grade not in (1, 2, 3):
+        raise AppException(ErrorCode.VALIDATION_ERROR, "학년은 1, 2, 3 중 하나여야 합니다.")
     rules = {r["area_id"]: r for r in await load_thresholds(conn, year, grade)}
     if not areas or any(a["area_id"] not in rules for a in areas):
         raise AppException(ErrorCode.CONFLICT, "학년별 급간 설정이 누락되었습니다.")
