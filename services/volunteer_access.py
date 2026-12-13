@@ -1,0 +1,164 @@
+"""계획서 접근 정책. 리소스 조회 전에 역할을 검사하고 SQL 범위와 코어 인가를 함께 사용합니다."""
+
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from asyncmy.cursors import DictCursor
+from fastapi import Request
+
+from core.authorization import Actor, authorize_student_access, resolve_teacher_scope
+from core.exceptions import AppException, ErrorCode
+
+PlanAuthorizer = Callable[[int, int], Awaitable[int]]
+
+
+async def precheck_reader(conn: Any, actor: Actor, *, year: int | None = None, request: Request | None = None) -> None:
+    if actor.role == "admin":
+        return
+    if actor.role == "student":
+        if actor.student_id is None:
+            raise AppException(ErrorCode.FORBIDDEN)
+        return
+    if actor.role != "teacher" or actor.teachers_id is None:
+        raise AppException(ErrorCode.FORBIDDEN)
+    # ACTIVE가 잠깐 0건이어도 최신 GRACE_PERIOD/학년도 배정을 실제 DB에서 복원합니다.
+    # ACTIVE의 일반교사가 과거 담임 이력만으로 현재 목록을 우회하지 못하게 연도를 먼저 고릅니다.
+    async with conn.cursor(cursor=DictCursor) as cur:
+        await cur.execute(
+            """SELECT tya.year_id, tya.position, tya.grade, tya.`class` AS class_no
+               FROM teacher_yearly_assignments tya
+               JOIN academic_years ay ON ay.year_id = tya.year_id
+               JOIN teachers t ON t.teachers_id = tya.teacher_id
+               WHERE tya.teacher_id = %s AND tya.is_active = TRUE
+               AND COALESCE(t.is_deleted, FALSE) = FALSE
+               AND ay.year = COALESCE(%s, (
+                   SELECT year FROM academic_years
+                   ORDER BY (status = 'ACTIVE') DESC, (status = 'GRACE_PERIOD') DESC, year DESC LIMIT 1))
+               LIMIT 1""",
+            (actor.teachers_id, year),
+        )
+        assignment = await cur.fetchone()
+    effective = actor.model_copy(update=assignment or {"position": "일반교사", "grade": None, "class_no": None})
+    await resolve_teacher_scope(effective, conn, request=request)
+
+
+async def authorize_visible_plan(
+    conn: Any,
+    actor: Actor,
+    row: dict,
+    authorizer: PlanAuthorizer | None = None,
+    *,
+    request: Request | None = None,
+) -> None:
+    try:
+        if authorizer is not None:
+            await authorizer(row["student_id"], row["year_id"])
+        else:
+            # 로그인 시점의 배정 캐시 대신 계획서 학년도 실제 DB 배정을 검사합니다.
+            await authorize_student_access(
+                actor.model_copy(update={"year_id": None}),
+                row["student_id"],
+                conn,
+                year_id=row["year_id"],
+                request=request,
+            )
+    except AppException as exc:
+        if exc.error_code in {ErrorCode.FORBIDDEN, ErrorCode.FORBIDDEN_CLASS_ACCESS, ErrorCode.USER_NOT_FOUND}:
+            raise AppException(ErrorCode.NOT_FOUND) from exc
+        raise
+
+
+async def fetch_visible_plan(conn: Any, actor: Actor, plan_id: int) -> dict:
+    async with conn.cursor(cursor=DictCursor) as cur:
+        await cur.execute(
+            """SELECT vp.plan_id, vp.student_id, vp.year_id, vp.title, vp.location_type,
+               vp.category, vp.organization, vp.start_date, vp.end_date, vp.estimated_hours,
+               vp.is_holiday, vp.has_no_classes, vp.special_reason, vp.plan_content,
+               vp.file_path, vp.status, vp.review_comment, vp.reviewed_at, vp.version,
+               vp.created_at, vp.updated_at
+               FROM volunteer_plans vp JOIN students s ON s.student_id = vp.student_id
+               JOIN users u ON u.uuid = s.uuid
+               WHERE vp.plan_id = %s AND vp.is_deleted = FALSE
+               AND COALESCE(s.is_deleted, FALSE) = FALSE AND u.is_deleted = FALSE
+               AND (%s = 'admin' OR (%s = 'student' AND vp.student_id = %s)
+                    OR (%s = 'teacher' AND EXISTS (
+                      SELECT 1 FROM student_academic_records sar
+                      JOIN teacher_yearly_assignments tya
+                        ON tya.year_id = sar.year_id AND tya.grade = sar.grade AND tya.`class` = sar.`class`
+                      WHERE sar.student_id = vp.student_id AND sar.year_id = vp.year_id
+                      AND tya.teacher_id = %s AND tya.is_active = TRUE
+                      AND tya.position IN ('정담임', '부담임'))))""",
+            (plan_id, actor.role, actor.role, actor.student_id, actor.role, actor.teachers_id),
+        )
+        row = await cur.fetchone()
+    # 미존재/삭제/타인/타 학급의 응답을 동일하게 하여 존재 열거를 막습니다.
+    if row is None:
+        raise AppException(ErrorCode.NOT_FOUND)
+    return row
+
+
+async def fetch_plan_page(
+    conn: Any,
+    actor: Actor,
+    *,
+    student_id: int | None,
+    status: str | None,
+    year: int | None,
+    size: int,
+    offset: int,
+) -> tuple[int, list[dict]]:
+    params = (
+        student_id,
+        student_id,
+        status,
+        status,
+        year,
+        year,
+        actor.role,
+        actor.role,
+        actor.student_id,
+        actor.role,
+        actor.teachers_id,
+    )
+    async with conn.cursor(cursor=DictCursor) as cur:
+        await cur.execute(
+            """SELECT COUNT(*) AS total FROM volunteer_plans vp
+               JOIN students s ON s.student_id = vp.student_id JOIN users u ON u.uuid = s.uuid
+               JOIN academic_years ay ON ay.year_id = vp.year_id
+               WHERE vp.is_deleted = FALSE AND COALESCE(s.is_deleted, FALSE) = FALSE AND u.is_deleted = FALSE
+               AND (%s IS NULL OR vp.student_id = %s) AND (%s IS NULL OR vp.status = %s)
+               AND (%s IS NULL OR ay.year = %s)
+               AND (%s = 'admin' OR (%s = 'student' AND vp.student_id = %s)
+                    OR (%s = 'teacher' AND EXISTS (
+                      SELECT 1 FROM student_academic_records sar
+                      JOIN teacher_yearly_assignments tya
+                        ON tya.year_id = sar.year_id AND tya.grade = sar.grade AND tya.`class` = sar.`class`
+                      WHERE sar.student_id = vp.student_id AND sar.year_id = vp.year_id
+                      AND tya.teacher_id = %s AND tya.is_active = TRUE
+                      AND tya.position IN ('정담임', '부담임'))))""",
+            params,
+        )
+        total = int((await cur.fetchone())["total"])
+        await cur.execute(
+            """SELECT vp.plan_id, vp.student_id, vp.year_id, vp.title, vp.location_type,
+               vp.category, vp.organization, vp.start_date, vp.end_date, vp.estimated_hours,
+               vp.is_holiday, vp.has_no_classes, vp.special_reason, vp.plan_content,
+               vp.file_path, vp.status, vp.review_comment, vp.reviewed_at, vp.version,
+               vp.created_at, vp.updated_at
+               FROM volunteer_plans vp JOIN students s ON s.student_id = vp.student_id
+               JOIN users u ON u.uuid = s.uuid JOIN academic_years ay ON ay.year_id = vp.year_id
+               WHERE vp.is_deleted = FALSE AND COALESCE(s.is_deleted, FALSE) = FALSE AND u.is_deleted = FALSE
+               AND (%s IS NULL OR vp.student_id = %s) AND (%s IS NULL OR vp.status = %s)
+               AND (%s IS NULL OR ay.year = %s)
+               AND (%s = 'admin' OR (%s = 'student' AND vp.student_id = %s)
+                    OR (%s = 'teacher' AND EXISTS (
+                      SELECT 1 FROM student_academic_records sar
+                      JOIN teacher_yearly_assignments tya
+                        ON tya.year_id = sar.year_id AND tya.grade = sar.grade AND tya.`class` = sar.`class`
+                      WHERE sar.student_id = vp.student_id AND sar.year_id = vp.year_id
+                      AND tya.teacher_id = %s AND tya.is_active = TRUE
+                      AND tya.position IN ('정담임', '부담임'))))
+               ORDER BY vp.plan_id DESC LIMIT %s OFFSET %s""",
+            (*params, size, offset),
+        )
+        return total, list(await cur.fetchall())

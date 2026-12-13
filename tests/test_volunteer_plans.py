@@ -45,6 +45,7 @@ class PlanCursor(FakeCursor):
     async def execute(self, sql, params=()):
         norm = " ".join(sql.upper().split())
         state = self.conn.state
+        self.conn.queries.append(norm)
         self._results, self.rowcount = [], 0
         if "INSERT INTO SYSTEM_AUDIT_LOGS" in norm and self.conn.fail_audit:
             raise RuntimeError("simulated audit outage")
@@ -100,23 +101,55 @@ class PlanCursor(FakeCursor):
                 }
             )
             self.rowcount = 1
+        elif "FROM TEACHER_YEARLY_ASSIGNMENTS TYA" in norm and "COALESCE" in norm:
+            teacher_id, requested_year = params
+            chosen = max(
+                state.academic_years,
+                key=lambda y: (y["status"] == "ACTIVE", y["status"] == "GRACE_PERIOD", y["year"]),
+            )
+            target_year = requested_year if requested_year is not None else chosen["year"]
+            yid = next((y["year_id"] for y in state.academic_years if y["year"] == target_year), None)
+            self._results = [
+                dict(a, class_no=a.get("class"))
+                for a in state.teacher_yearly_assignments
+                if a["teacher_id"] == teacher_id
+                and a["year_id"] == yid
+                and a["is_active"]
+                and any(t["teachers_id"] == teacher_id and not t["is_deleted"] for t in state.teachers)
+            ][:1]
         elif "FROM VOLUNTEER_PLANS VP" in norm:
-            sid, _, status, _, year, _, tid, _ = params[:8]
+            detail = "VP.PLAN_ID = %S" in norm
+            if detail:
+                plan_id, role, _, own_id, _, tid = params
+                sid, status, year = None, None, None
+            else:
+                sid, _, status, _, year, _, role, _, own_id, _, tid = params[:11]
+                plan_id = None
             rows = []
-            for p in state.volunteer_plans:
-                ay = next(y for y in state.academic_years if y["year_id"] == p["year_id"])
-                if p["is_deleted"] or (sid and sid != p["student_id"]) or (status and status != p["status"]):
+            for plan in state.volunteer_plans:
+                student = next(s for s in state.students if s["student_id"] == plan["student_id"])
+                user = next(u for u in state.users if u["uuid"] == student["uuid"])
+                ay = next(y for y in state.academic_years if y["year_id"] == plan["year_id"])
+                if plan["is_deleted"] or student["is_deleted"] or user["is_deleted"]:
                     continue
-                if year and year != ay["year"]:
+                if plan_id is not None and plan["plan_id"] != plan_id:
                     continue
-                if tid and not any(
+                if (
+                    (sid and sid != plan["student_id"])
+                    or (status and status != plan["status"])
+                    or (year and year != ay["year"])
+                ):
+                    continue
+                if role == "student" and plan["student_id"] != own_id:
+                    continue
+                if role == "teacher" and not any(
                     a["teacher_id"] == tid
-                    and a["year_id"] == p["year_id"]
+                    and a["year_id"] == plan["year_id"]
                     and a["is_active"]
                     and a["position"] in {"정담임", "부담임"}
                     and any(
-                        r["student_id"] == p["student_id"]
-                        and r["year_id"] == p["year_id"]
+                        r["student_id"] == plan["student_id"]
+                        and r["year_id"] == plan["year_id"]
                         and r["grade"] == a["grade"]
                         and r["class"] == a["class"]
                         for r in state.student_academic_records
@@ -124,12 +157,13 @@ class PlanCursor(FakeCursor):
                     for a in state.teacher_yearly_assignments
                 ):
                     continue
-                rows.append(p.copy())
-            self._results = (
-                [{"total": len(rows)}]
-                if "COUNT(*)" in norm
-                else sorted(rows, key=lambda p: -p["plan_id"])[params[9] : params[9] + params[8]]
-            )
+                rows.append(plan.copy())
+            if detail:
+                self._results = rows[:1]
+            elif "COUNT(*)" in norm:
+                self._results = [{"total": len(rows)}]
+            else:
+                self._results = sorted(rows, key=lambda p: -p["plan_id"])[params[12] : params[12] + params[11]]
         elif "FROM VOLUNTEER_PLANS WHERE PLAN_ID" in norm:
             self._results = [
                 p.copy()
@@ -180,6 +214,10 @@ class PlanCursor(FakeCursor):
 
 class PlanConn(FakeConn):
     fail_audit = False
+
+    def __init__(self, state):
+        super().__init__(state)
+        self.queries = []
 
     def cursor(self, *args, **kwargs):
         return PlanCursor(self)
@@ -306,11 +344,12 @@ async def test_idor_class_scope_and_role_guards(client, db_state):
         ("DELETE", f"{BASE}/{pid}?version=1", None),
     ):
         r = await client.request(method, url, headers=other, json=payload)
-        assert r.status_code == 403, r.text
+        assert r.status_code == 404, r.text
     other_pid = (await client.post(BASE, headers=other, data=form())).json()["data"]["plan_id"]
-    for url in (f"{BASE}/{other_pid}", f"{BASE}?student_id=102"):
-        r = await client.get(url, headers=teacher)
-        assert r.status_code == 403 and r.json()["code"] == "FORBIDDEN_CLASS_ACCESS"
+    r = await client.get(f"{BASE}/{other_pid}", headers=teacher)
+    assert r.status_code == 404 and r.json()["code"] == "NOT_FOUND"
+    r = await client.get(f"{BASE}?student_id=102", headers=teacher)
+    assert r.status_code == 200 and r.json()["data"]["items"] == []
     for actor in (s, general):
         r = await client.patch(f"{BASE}/{pid}/review", headers=actor, json={"status": "APPROVED", "version": 1})
         assert r.status_code == 403
@@ -593,3 +632,52 @@ async def test_failed_creation_refunds_only_own_bytes(client, db_state, plan_con
     assert await raw_redis.get(key) == "100"
     assert not [p for p in tmp_path.rglob("*") if p.is_file()]
     assert not db_state.volunteer_plans
+
+
+@pytest.mark.security
+async def test_deleted_student_and_user_plans_are_filtered(client, db_state):
+    s = headers(db_state)
+    await client.post(BASE, headers=s, data=form())
+    await client.post(BASE, headers=headers(db_state, "student22"), data=form())
+    db_state.students[1]["is_deleted"] = True
+    r = await client.get(BASE, headers=headers(db_state, "admin01"))
+    assert r.status_code == 200 and r.json()["data"]["total"] == 1
+    db_state.students[1]["is_deleted"] = False
+    next(u for u in db_state.users if u["id"] == "student22")["is_deleted"] = True
+    r = await client.get(BASE, headers=headers(db_state, "admin01"))
+    assert r.status_code == 200 and r.json()["data"]["total"] == 1
+
+
+@pytest.mark.security
+async def test_hundred_rows_use_constant_sql_and_real_transition_assignment(client, db_state, plan_conn):
+    await client.post(BASE, headers=headers(db_state), data=form())
+    original = db_state.volunteer_plans[0]
+    db_state.volunteer_plans[:] = [dict(original, plan_id=i + 1) for i in range(100)]
+    # 활성 연도가 없어 Actor에 일반교사/학급 없음이 로드되어도 실제 배정은 유효합니다.
+    db_state.academic_years[0]["status"] = "GRACE_PERIOD"
+    db_state.academic_years[0]["is_activated"] = False
+    db_state.teachers[0].update(position="일반교사", grade=None, **{"class": None})
+    start = len(plan_conn.queries)
+    r = await client.get(BASE + "?size=100", headers=headers(db_state, "homeroom21"))
+    assert r.status_code == 200, r.text
+    assert len(r.json()["data"]["items"]) == 100
+    calls = plan_conn.queries[start:]
+    assert len(calls) <= 9  # 인증 포함. 행 수가 늘어도 일정합니다.
+    assert not any("FROM STUDENT_ACADEMIC_RECORDS SAR JOIN ACADEMIC_YEARS" in q for q in calls)
+
+
+@pytest.mark.security
+async def test_missing_and_inaccessible_plans_have_identical_responses(client, db_state):
+    pid = (await client.post(BASE, headers=headers(db_state), data=form())).json()["data"]["plan_id"]
+    other = headers(db_state, "student22")
+    missing = await client.get(BASE + "/2147483647", headers=other)
+    hidden = await client.get(f"{BASE}/{pid}", headers=other)
+    assert missing.status_code == hidden.status_code == 404
+    assert missing.json() == hidden.json()
+    general = headers(db_state, "normal_t")
+    for path in (f"{BASE}/{pid}/review", BASE + "/2147483647/review"):
+        r = await client.patch(path, headers=general, json={"version": 1, "status": "APPROVED"})
+        assert r.status_code == 403 and r.json()["code"] == "FORBIDDEN_CLASS_ACCESS"
+    for sid in (101, 2147483647):
+        r = await client.get(BASE + f"?student_id={sid}", headers=general)
+        assert r.status_code == 403 and r.json()["code"] == "FORBIDDEN_CLASS_ACCESS"

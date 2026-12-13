@@ -120,10 +120,10 @@ async def test_mysql_plan_lifecycle_scope_concurrency_and_audit_rollback(redis_w
         assert listing.total == 1 and [p.plan_id for p in listing.items] == [plan.plan_id]
         with pytest.raises(AppException) as denied:
             await service.get_plan(first, teacher, other_plan.plan_id)
-        assert denied.value.error_code == ErrorCode.FORBIDDEN_CLASS_ACCESS
+        assert denied.value.error_code == ErrorCode.NOT_FOUND
         with pytest.raises(AppException) as idor:
             await service.get_plan(first, other, plan.plan_id)
-        assert idor.value.error_code == ErrorCode.FORBIDDEN
+        assert idor.value.error_code == ErrorCode.NOT_FOUND
 
         # 두 커넥션이 같은 version으로 수정: 하나만 성공하고 나머지는 409여야 합니다.
         results = await asyncio.gather(
