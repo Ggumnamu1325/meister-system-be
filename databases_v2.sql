@@ -11,6 +11,8 @@ CREATE TABLE academic_years
   status              ENUM('ACTIVE', 'GRACE_PERIOD', 'CLOSED') NOT NULL DEFAULT 'CLOSED' COMMENT '학년도 운영 상태',
   copied_from_year_id INT  NULL     COMMENT '기준 복제 원본 학년도 ID',
   archived_at         DATETIME NULL COMMENT '학년도 마감/보관 시각',
+  created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE INDEX uq_single_active ((CASE WHEN status='ACTIVE' THEN 1 ELSE NULL END)),
   PRIMARY KEY (year_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT '학년도 관리 테이블';
 

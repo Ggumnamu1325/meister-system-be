@@ -1114,6 +1114,14 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
 
 ## 10. 파트 B 엔드포인트 상세 명세
 
+### B-1~B-3 적용 방법과 명세 차이 (#11)
+
+- 기존 0001 DB는 활성 학년도 중복이 없는지 확인하고 `alembic upgrade head`를 실행한다. 최신 SQL로 신규 설치하면 `alembic stamp 0002_years`를 사용한다. 기존 학년도의 생성 시각은 null이다.
+- YRC-03 예시의 PREPARING은 DDL과 OpenAPI에 없다. 준비는 GRACE_PERIOD로 처리한다. 기존 ACTIVE를 먼저 유예 또는 마감한 뒤 새 연도를 활성화한다. CLOSED는 읽기 전용이며 복제 원본으로 사용할 수 있다.
+- 2026년 생성 시 공식 5영역과 B 이상 정책, 공통 및 1~3학년 기본 급간을 함께 생성한다. 이미 만들어진 빈 2026년은 `python -m scripts.seed_criteria_2026`으로 초기화한다. 기존 정책이나 영역은 덮어쓰지 않는다. 교사 매핑은 폐지되어 복제 건수가 0이다.
+- YRC-11은 OpenAPI 비율 형식과 아래 등급별 형식을 각각 지원한다. 아래 min_score는 영역 만점 대비 백분율이다. max_score는 겹침 검증에 사용하며 판정은 하한을 높은 순서대로 적용한다. DB에 별도로 설정된 절대점수 조건은 유지한다.
+- 관리자 전용 `DELETE /api/v2/criteria/grade-thresholds/{area_id}?year=2026&grade=2`는 해당 급간만 제거한다. 누락 시 services.criteria.evaluate_grade는 409로 판정을 중지하며 PUT으로 복구할 수 있다.
+
 ### [YRC-01] 학년도 목록 조회
 - **Method & Path**: `GET /api/v2/years`
 - **인가(RBAC)**: 로그인 사용자 전원
