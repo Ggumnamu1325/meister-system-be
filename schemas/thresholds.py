@@ -30,6 +30,19 @@ class Level(StrictBaseModel):
     max_score: Percent | None = None
 
 
+class ThresholdSaveResult(StrictBaseModel):
+    year: Year
+    grade: Grade | None
+    saved_count: int
+    updated_at: str
+
+
+class ThresholdDeleteResult(StrictBaseModel):
+    year: Year
+    grade: Grade
+    area_id: int
+
+
 class ThresholdBatch(StrictBaseModel):
     year: Year
     grade: Grade | None = None

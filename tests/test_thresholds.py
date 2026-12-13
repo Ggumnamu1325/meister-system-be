@@ -50,6 +50,15 @@ def test_threshold_formats():
             ThresholdBatch(year=2026, grade=2, thresholds=bad)
 
 
+def test_mutation_response_schemas():
+    paths = app.openapi()["paths"]
+    for path, method in [
+        ("/api/v2/criteria/grade-thresholds", "put"),
+        ("/api/v2/criteria/grade-thresholds/{area_id}", "delete"),
+    ]:
+        assert paths[path][method]["responses"]["200"]["content"]["application/json"]["schema"]
+
+
 @pytest.mark.security
 async def test_audit_contains_actor_ip_and_details_and_rolls_back_on_failure(monkeypatch):
     conn = MagicMock()
