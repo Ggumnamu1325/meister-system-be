@@ -3,8 +3,9 @@ from typing import Any
 from fastapi import APIRouter, Depends, Request
 
 from core.authorization import Actor, require_roles
-from core.database import get_db
-from core.security import get_client_ip
+from core.circuit_breaker import StrictRedisWrapper
+from core.database import get_db, get_redis
+from core.security import check_rate_limit, get_client_ip
 from schemas.common import SrFormat
 from schemas.criteria_copy import CopyResult, Year
 from services.calculator import copy_criteria_from_year
@@ -19,7 +20,9 @@ async def copy(
     request: Request,
     actor: Actor = Depends(require_roles("admin")),
     conn: Any = Depends(get_db),
+    redis: StrictRedisWrapper = Depends(get_redis),
 ) -> SrFormat[CopyResult]:
+    await check_rate_limit(redis, f"rl:criteria_copy:{actor.uuid}", limit=20, window_seconds=60)
     counts = await copy_criteria_from_year(
         conn, source_year, target_year, actor.uuid, actor=actor, ip_address=get_client_ip(request)
     )

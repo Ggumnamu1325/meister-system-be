@@ -6,6 +6,7 @@ import pytest
 
 from core.authorization import get_current_user
 from core.database import get_db, get_redis
+from core.exceptions import RedisUnavailableError
 from main import app
 
 
@@ -42,3 +43,13 @@ async def test_copy_response(client, monkeypatch):
     data = (await client.post("/api/v2/years/2027/copy-from/2026")).json()["data"]
     assert data["copied_items_count"] == 2 and "actor_uuid" not in data
     assert copy.await_args.args[1:] == (2026, 2027, "test")
+
+
+@pytest.mark.security
+async def test_copy_rate_limit_failure_is_closed(client, monkeypatch):
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: SimpleNamespace(role="admin", uuid="test"))
+    check = AsyncMock(side_effect=RedisUnavailableError())
+    monkeypatch.setattr("routers.criteria_copy.check_rate_limit", check)
+    response = await client.post("/api/v2/years/2027/copy-from/2026")
+    assert response.status_code == 503
+    check.assert_awaited_once()
