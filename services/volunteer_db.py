@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager, aclosing, asynccontextmanager
+from dataclasses import dataclass
 from typing import Any
 
 from core.database import get_db
@@ -19,14 +20,24 @@ async def plan_database():
         yield await anext(stream)
 
 
+@dataclass
+class PlanTransactionOutcome:
+    # COMMIT 시작 후에는 확인 응답 유무와 관계없이 파괴적 보상을 하지 않습니다.
+    rollback_confirmed: bool = False
+
+
 @asynccontextmanager
-async def plan_transaction(conn: Any):
+async def plan_transaction(conn: Any, outcome: PlanTransactionOutcome | None = None):
     await conn.autocommit(False)
+    commit_started = False
     try:
         yield
+        commit_started = True
         await conn.commit()
     except BaseException:
         await conn.rollback()
+        if outcome is not None and not commit_started:
+            outcome.rollback_confirmed = True
         raise
     finally:
         await conn.autocommit(True)

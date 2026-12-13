@@ -868,3 +868,27 @@ async def test_plan_body_limit_before_storage(client, db_state, monkeypatch, chu
     )
     assert r.json()["code"] == "FILE_TOO_LARGE", r.text
     assert not db_state.volunteer_plans
+
+
+@pytest.mark.security
+@pytest.mark.parametrize("commit_persisted", [False, True])
+async def test_uncertain_commit_preserves_attachment_and_quota(
+    client, db_state, plan_conn, raw_redis, tmp_path, monkeypatch, commit_persisted
+):
+    original = plan_conn.commit
+
+    async def lost_ack():
+        if commit_persisted:
+            await original()
+        raise ConnectionError("commit acknowledgement lost")
+
+    monkeypatch.setattr(plan_conn, "commit", lost_ack)
+    r = await client.post(
+        BASE, headers=headers(db_state), data=form(), files={"file": ("safe.txt", b"safe plan", "text/plain")}
+    )
+    assert r.status_code == 500 and r.json()["code"] == "INTERNAL_SERVER_ERROR"
+    assert len(db_state.volunteer_plans) == int(commit_persisted)
+    assert len(db_state.system_audit_logs) == int(commit_persisted)
+    assert len([p for p in tmp_path.rglob("*") if p.is_file()]) == 1
+    uid = next(u["uuid"] for u in db_state.users if u["id"] == "student21")
+    assert int(await raw_redis.get("quota:upload:bytes:" + uid)) == len(b"safe plan")

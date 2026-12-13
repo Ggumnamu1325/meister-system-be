@@ -22,7 +22,7 @@ from services.volunteer_access import (
     precheck_reader,
 )
 from services.volunteer_audit import audit_plan as _audit
-from services.volunteer_db import PlanDatabase
+from services.volunteer_db import PlanDatabase, PlanTransactionOutcome
 from services.volunteer_db import plan_transaction as _transaction
 from services.volunteer_uploads import discard_plan_attachment, save_plan_attachment
 from services.volunteer_validation import validate_plan_hours
@@ -131,6 +131,7 @@ async def create_plan(
     if not date(school_year, 3, 1) <= payload.start_date <= payload.end_date < date(school_year + 1, 3, 1):
         raise AppException(ErrorCode.VALIDATION_ERROR, "활동 기간은 활성 학년도 안에 있어야 합니다.")
     saved = None
+    outcome = None
     try:
         if payload.file is not None:
             saved = await save_plan_attachment(payload.file, actor, redis)
@@ -141,7 +142,8 @@ async def create_plan(
                 actor = await authenticate_bearer_token(token=actor.token, conn=conn, redis=redis)
             if actor.role != "student" or actor.student_id is None:
                 raise AppException(ErrorCode.FORBIDDEN)
-            async with _transaction(conn):
+            outcome = PlanTransactionOutcome()
+            async with _transaction(conn, outcome):
                 year = await _active_year(conn, expected_year["year_id"])
                 await lock_actor(conn, actor)
                 await _eligible_student(conn, actor.student_id, year["year_id"])
@@ -177,7 +179,9 @@ async def create_plan(
         return result
     except BaseException:
         # DB 세션/락을 먼저 반환하고 파일 삭제와 단회 쿼터 환급을 수행합니다.
-        if saved is not None:
+        # 미확인 COMMIT/연결 정리 실패는 파일과 예약을 보존합니다.
+        # 참조 확인 없이 삭제하면 이미 커밋된 계획서의 첨부가 유실됩니다.
+        if saved is not None and (outcome is None or outcome.rollback_confirmed):
             await discard_plan_attachment(saved, actor, redis)
         raise
 
