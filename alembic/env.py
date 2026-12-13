@@ -55,6 +55,8 @@ def do_run_migrations(connection: Connection) -> None:
     connection.execute(
         text("SET SESSION sql_mode = 'STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION'")
     )
+    # SQLAlchemy의 자동 트랜잭션을 종료해 Alembic이 버전 기록을 직접 커밋하게 한다.
+    connection.commit()
     context.configure(
         connection=connection,
         target_metadata=target_metadata,
