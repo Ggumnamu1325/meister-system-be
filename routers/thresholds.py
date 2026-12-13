@@ -1,9 +1,10 @@
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Path, Request
 
 from core.authorization import Actor, require_roles
 from core.database import get_db
+from core.security import get_client_ip
 from schemas.common import SrFormat
 from schemas.thresholds import Grade, Threshold, ThresholdBatch, Year
 from services import thresholds as threshold_service
@@ -24,17 +25,25 @@ async def thresholds(
 
 
 @router.put("/criteria/grade-thresholds")
-async def save(body: ThresholdBatch, actor: Actor = Depends(require_roles("admin")), conn: Any = Depends(get_db)):
+async def save(
+    body: ThresholdBatch, request: Request, actor: Actor = Depends(require_roles("admin")), conn: Any = Depends(get_db)
+):
     return SrFormat.ok(
-        data=await threshold_service.save_thresholds(conn, actor, body), message="동적 등급 급간 기준이 저장되었습니다."
+        data=await threshold_service.save_thresholds(conn, actor, body, get_client_ip(request)),
+        message="동적 등급 급간 기준이 저장되었습니다.",
     )
 
 
 @router.delete("/criteria/grade-thresholds/{area_id}")
 async def remove(
-    area_id: int, year: Year, grade: Grade, actor: Actor = Depends(require_roles("admin")), conn: Any = Depends(get_db)
+    request: Request,
+    year: Year,
+    grade: Grade,
+    area_id: int = Path(gt=0, le=2147483647),
+    actor: Actor = Depends(require_roles("admin")),
+    conn: Any = Depends(get_db),
 ):
     return SrFormat.ok(
-        data=await threshold_service.remove_threshold(conn, actor, year, grade, area_id),
+        data=await threshold_service.remove_threshold(conn, actor, year, grade, area_id, get_client_ip(request)),
         message="학년별 급간을 삭제했습니다.",
     )

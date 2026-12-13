@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 from asyncmy.cursors import DictCursor
 from asyncmy.errors import IntegrityError
 
-from core.audit import write_audit_log
+from core.audit import record_audit_log
 from core.exceptions import AppException, ErrorCode
 from schemas.common import now_kst_iso
 from schemas.thresholds import Threshold
@@ -11,18 +11,19 @@ from services.calculator import calculate_student_certification
 
 
 @asynccontextmanager
-async def transaction(conn, actor, action, year):
+async def transaction(conn, actor, action, year, ip_address, details):
     await conn.autocommit(False)
     try:
         async with conn.cursor(cursor=DictCursor) as cur:
             yield cur
-        await write_audit_log(
+        await record_audit_log(
             conn,
-            actor_uuid=actor.uuid if actor else None,
-            actor_role=actor.role if actor else "system",
+            actor=actor,
             action_type=action,
             target_type="academic_years",
             target_id=year,
+            ip_address=ip_address,
+            details=details,
             raise_on_error=True,
         )
         await conn.commit()
@@ -78,9 +79,16 @@ async def evaluate_grade(conn, year, grade, areas, submissions, merits, **kwargs
     )
 
 
-async def save_thresholds(conn, actor, body):
+async def save_thresholds(conn, actor, body, ip_address):
     grouped = body.grouped()
-    async with transaction(conn, actor, "SET_THRESHOLDS", body.year) as cur:
+    details = {
+        "year": body.year,
+        "areas": [
+            {"area_id": area, "grade": grade, **{key: str(value) for key, value in levels.items()}}
+            for (area, grade), levels in grouped.items()
+        ],
+    }
+    async with transaction(conn, actor, "SET_THRESHOLDS", body.year, ip_address, details) as cur:
         year_id = await lock_year(cur, body.year)
         await cur.execute("SELECT area_id,grade FROM certification_areas WHERE year_id=%s FOR UPDATE", (year_id,))
         areas = {r["area_id"]: r["grade"] for r in await cur.fetchall()}
@@ -104,8 +112,9 @@ async def save_thresholds(conn, actor, body):
     }
 
 
-async def remove_threshold(conn, actor, year, grade, area_id):
-    async with transaction(conn, actor, "DELETE_THRESHOLD", year) as cur:
+async def remove_threshold(conn, actor, year, grade, area_id, ip_address):
+    details = {"year": year, "grade": grade, "area_id": area_id}
+    async with transaction(conn, actor, "DELETE_THRESHOLD", year, ip_address, details) as cur:
         year_id = await lock_year(cur, year)
         await cur.execute(
             "DELETE FROM area_grade_thresholds WHERE year_id=%s AND grade=%s AND area_id=%s", (year_id, grade, area_id)

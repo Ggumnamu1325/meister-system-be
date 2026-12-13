@@ -1,5 +1,5 @@
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
@@ -9,6 +9,7 @@ from core.authorization import get_current_user
 from core.database import get_db, get_redis
 from main import app
 from schemas.thresholds import ThresholdBatch
+from services.thresholds import transaction
 
 
 @pytest.fixture
@@ -47,3 +48,21 @@ def test_threshold_formats():
     ):
         with pytest.raises(ValidationError):
             ThresholdBatch(year=2026, grade=2, thresholds=bad)
+
+
+@pytest.mark.security
+async def test_audit_contains_actor_ip_and_details_and_rolls_back_on_failure(monkeypatch):
+    conn = MagicMock()
+    conn.autocommit, conn.commit, conn.rollback = AsyncMock(), AsyncMock(), AsyncMock()
+    actor = SimpleNamespace(uuid="user", id="login", name="관리자", role="admin")
+    audit = AsyncMock(side_effect=RuntimeError("audit unavailable"))
+    monkeypatch.setattr("services.thresholds.record_audit_log", audit)
+    with pytest.raises(RuntimeError):
+        async with transaction(conn, actor, "SET_THRESHOLDS", 2026, "127.0.0.1", {"year": 2026}):
+            pass
+    assert audit.await_args.kwargs["actor"] is actor
+    assert audit.await_args.kwargs["target_id"] == 2026
+    assert audit.await_args.kwargs["ip_address"] == "127.0.0.1"
+    assert audit.await_args.kwargs["details"] == {"year": 2026}
+    conn.rollback.assert_awaited_once()
+    conn.commit.assert_not_awaited()
