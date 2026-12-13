@@ -1,13 +1,11 @@
 """VOL-01~06: 소유권/학급 격리, 트랜잭션, 감사 로그 및 버전 갱신."""
 
-from contextlib import asynccontextmanager
 from datetime import date
 from typing import Any
 
 from asyncmy.cursors import DictCursor
 from fastapi import Request
 
-from core.audit import write_audit_log
 from core.authorization import Actor, authenticate_bearer_token, authorize_student_access
 from core.circuit_breaker import StrictRedisWrapper
 from core.exceptions import AppException, ErrorCode
@@ -19,36 +17,15 @@ from services.volunteer_access import (
     authorize_visible_plan,
     fetch_plan_page,
     fetch_visible_plan,
+    lock_actor,
+    lock_mutation_scope,
     precheck_reader,
 )
+from services.volunteer_audit import audit_plan as _audit
 from services.volunteer_db import PlanDatabase
+from services.volunteer_db import plan_transaction as _transaction
 from services.volunteer_uploads import discard_plan_attachment, save_plan_attachment
 from services.volunteer_validation import validate_plan_hours
-
-
-@asynccontextmanager
-async def _transaction(conn: Any):
-    await conn.autocommit(False)
-    try:
-        yield
-        await conn.commit()
-    except BaseException:
-        await conn.rollback()
-        raise
-    finally:
-        await conn.autocommit(True)
-
-
-async def _audit(conn: Any, actor: Actor, action: str, plan_id: int | None = None) -> None:
-    await write_audit_log(
-        conn,
-        actor_uuid=actor.uuid,
-        actor_role=actor.role,
-        action_type=action,
-        target_type="VOLUNTEER_PLAN",
-        target_id=plan_id,
-        raise_on_error=True,
-    )
 
 
 async def _fetch(conn: Any, plan_id: int, *, lock: bool = False) -> dict:
@@ -135,7 +112,14 @@ async def _eligible_student(conn: Any, student_id: int, year_id: int) -> None:
             raise AppException(ErrorCode.FORBIDDEN)
 
 
-async def create_plan(database: PlanDatabase, actor: Actor, payload: PlanCreate, redis: StrictRedisWrapper) -> PlanView:
+async def create_plan(
+    database: PlanDatabase,
+    actor: Actor,
+    payload: PlanCreate,
+    redis: StrictRedisWrapper,
+    *,
+    request: Request | None = None,
+) -> PlanView:
     if actor.role != "student" or actor.student_id is None:
         raise AppException(ErrorCode.FORBIDDEN)
     _validate(payload.model_dump())
@@ -159,6 +143,7 @@ async def create_plan(database: PlanDatabase, actor: Actor, payload: PlanCreate,
                 raise AppException(ErrorCode.FORBIDDEN)
             async with _transaction(conn):
                 year = await _active_year(conn, expected_year["year_id"])
+                await lock_actor(conn, actor)
                 await _eligible_student(conn, actor.student_id, year["year_id"])
                 async with conn.cursor(cursor=DictCursor) as cur:
                     await cur.execute(
@@ -186,8 +171,9 @@ async def create_plan(database: PlanDatabase, actor: Actor, payload: PlanCreate,
                         ),
                     )
                     plan_id = int(cur.lastrowid)
-                await _audit(conn, actor, "VOLUNTEER_PLAN_CREATE", plan_id)
-                result = _view(await _fetch(conn, plan_id))
+                created = await _fetch(conn, plan_id)
+                await _audit(conn, actor, "VOLUNTEER_PLAN_CREATE", plan_id, request=request, row=created)
+                result = _view(created)
         return result
     except BaseException:
         # DB 세션/락을 먼저 반환하고 파일 삭제와 단회 쿼터 환급을 수행합니다.
@@ -208,7 +194,7 @@ async def get_plan(
     async with _transaction(conn):
         row = await fetch_visible_plan(conn, actor, plan_id)
         await authorize_visible_plan(conn, actor, row, authorizer, request=request)
-        await _audit(conn, actor, "VOLUNTEER_PLAN_READ", plan_id)
+        await _audit(conn, actor, "VOLUNTEER_PLAN_READ", plan_id, request=request, row=row)
         return _view(row)
 
 
@@ -233,7 +219,20 @@ async def list_plans(
             conn, actor, student_id=student_id, status=status, year=year, size=pagination.size, offset=pagination.offset
         )
         # SQL EXISTS가 각 행의 실제 연도별 배정을 검사합니다. 행별 재조회/N+1은 없습니다.
-        await _audit(conn, actor, "VOLUNTEER_PLAN_LIST")
+        await _audit(
+            conn,
+            actor,
+            "VOLUNTEER_PLAN_LIST",
+            request=request,
+            details={
+                "year": year,
+                "student_id_filter": student_id,
+                "status_filter": status,
+                "page": pagination.page,
+                "size": pagination.size,
+                "returned_count": len(rows),
+            },
+        )
         return PlanList(total=total, items=[_view(row) for row in rows])
 
 
@@ -257,12 +256,11 @@ async def mutate_plan(
     await precheck_reader(conn, actor, request=request)
     visible = await fetch_visible_plan(conn, actor, plan_id)
     async with _transaction(conn):
+        await lock_mutation_scope(conn, actor, visible, review=review is not None, delete=delete)
         row = await _fetch(conn, plan_id, lock=True)
         if (row["student_id"], row["year_id"]) != (visible["student_id"], visible["year_id"]):
             raise AppException(ErrorCode.OPTIMISTIC_LOCK_CONFLICT)
         await authorize_visible_plan(conn, actor, row, authorizer, request=request)
-        await _active_year(conn, row["year_id"])
-        await _eligible_student(conn, row["student_id"], row["year_id"])
         await assert_optimistic_lock(
             conn, "volunteer_plans", "plan_id", plan_id, version, 1 if row["version"] == version else 0
         )
@@ -272,6 +270,7 @@ async def mutate_plan(
             _validate(row)
         elif row["status"] not in {"SUBMITTED", "REJECTED"}:
             raise AppException(ErrorCode.CONFLICT if delete else ErrorCode.VALIDATION_ERROR)
+        before = {"status": row["status"], "version": row["version"]}
         async with conn.cursor(cursor=DictCursor) as cur:
             if delete:
                 await cur.execute(
@@ -308,7 +307,22 @@ async def mutate_plan(
                 )
                 action = "VOLUNTEER_PLAN_UPDATE"
             await assert_optimistic_lock(conn, "volunteer_plans", "plan_id", plan_id, version, cur.rowcount)
-        await _audit(conn, actor, action, plan_id)
+        await _audit(
+            conn,
+            actor,
+            action,
+            plan_id,
+            request=request,
+            row=row,
+            details={
+                "before": before,
+                "after": {
+                    "status": "CANCELLED" if delete else review.status if review else "SUBMITTED",
+                    "version": version + 1,
+                },
+                "reviewer_uuid": actor.uuid if review else None,
+            },
+        )
         if delete:
             return PlanDeleted(plan_id=plan_id, version=version + 1)
         return _view(await _fetch(conn, plan_id))

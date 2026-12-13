@@ -162,3 +162,66 @@ async def fetch_plan_page(
             (*params, size, offset),
         )
         return total, list(await cur.fetchall())
+
+
+async def lock_actor(conn: Any, actor: Actor) -> None:
+    async with conn.cursor(cursor=DictCursor) as cur:
+        await cur.execute(
+            "SELECT uuid, role, must_change_password, is_deleted FROM users WHERE uuid = %s FOR SHARE",
+            (actor.uuid,),
+        )
+        live = await cur.fetchone()
+    expected = {"student": 0, "teacher": 1, "admin": 2}.get(actor.role)
+    if live is None or live["is_deleted"] or live["role"] != expected:
+        raise AppException(ErrorCode.FORBIDDEN)
+    if live["must_change_password"]:
+        raise AppException(ErrorCode.MUST_CHANGE_PASSWORD)
+
+
+async def lock_mutation_scope(conn: Any, actor: Actor, visible: dict, *, review: bool, delete: bool) -> None:
+    # Part B와 동일하게 연도 -> 사용자/학적/배정 -> 계획서 순서로 짧게 잠급니다.
+    async with conn.cursor(cursor=DictCursor) as cur:
+        await cur.execute(
+            "SELECT year_id, status FROM academic_years WHERE year_id = %s FOR SHARE",
+            (visible["year_id"],),
+        )
+        year = await cur.fetchone()
+        allowed = {"ACTIVE", "GRACE_PERIOD"} if review else {"ACTIVE"}
+        if not (delete and actor.role == "admin") and (year is None or year["status"] not in allowed):
+            raise AppException(ErrorCode.INACTIVE_YEAR)
+        if year is None:
+            raise AppException(ErrorCode.NOT_FOUND)
+    await lock_actor(conn, actor)
+    async with conn.cursor(cursor=DictCursor) as cur:
+        await cur.execute(
+            """SELECT s.student_id, s.enrollment_status, sar.record_status, sar.grade, sar.`class` AS class_no
+               FROM students s JOIN users u ON u.uuid = s.uuid
+               JOIN student_academic_records sar ON sar.student_id = s.student_id
+               WHERE s.student_id = %s AND sar.year_id = %s
+               AND COALESCE(s.is_deleted, FALSE) = FALSE AND u.is_deleted = FALSE FOR SHARE""",
+            (visible["student_id"], visible["year_id"]),
+        )
+        student = await cur.fetchone()
+        if student is None:
+            raise AppException(ErrorCode.NOT_FOUND)
+        if not (delete and actor.role == "admin") and (
+            student["enrollment_status"] not in {"ENROLLED", "RETAINED"}
+            or student["record_status"] not in {"ACTIVE", "RETAINED", "TRANSFERRED_IN"}
+        ):
+            raise AppException(ErrorCode.FORBIDDEN)
+        if actor.role == "teacher":
+            await cur.execute(
+                """SELECT tya.position, tya.grade, tya.`class` AS class_no FROM teacher_yearly_assignments tya
+                   JOIN teachers t ON t.teachers_id = tya.teacher_id
+                   WHERE tya.teacher_id = %s AND tya.year_id = %s AND tya.is_active = TRUE
+                   AND COALESCE(t.is_deleted, FALSE) = FALSE FOR SHARE""",
+                (actor.teachers_id, visible["year_id"]),
+            )
+            assignment = await cur.fetchone()
+            if (
+                assignment is None
+                or assignment["position"] not in {"정담임", "부담임"}
+                or assignment["grade"] != student["grade"]
+                or assignment["class_no"] != student["class_no"]
+            ):
+                raise AppException(ErrorCode.NOT_FOUND)

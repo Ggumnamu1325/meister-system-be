@@ -13,3 +13,16 @@ PlanDatabase = Callable[[], AbstractAsyncContextManager[Any]]
 async def plan_database():
     async with aclosing(get_db()) as stream:
         yield await anext(stream)
+
+
+@asynccontextmanager
+async def plan_transaction(conn: Any):
+    await conn.autocommit(False)
+    try:
+        yield
+        await conn.commit()
+    except BaseException:
+        await conn.rollback()
+        raise
+    finally:
+        await conn.autocommit(True)

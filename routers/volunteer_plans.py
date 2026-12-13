@@ -16,6 +16,7 @@ from core.authorization import (
 from core.circuit_breaker import StrictRedisWrapper
 from core.database import get_db, get_redis
 from core.pagination import PaginationParams, build_page_metadata
+from core.security import check_rate_limit
 from schemas.common import SrFormat
 from schemas.volunteer_plans import (
     PlanCreate,
@@ -50,6 +51,13 @@ async def require_plan_submitter(
         return await require_student(actor=actor)
 
 
+async def _limit(actor: Actor, redis: StrictRedisWrapper, *, write: bool = False) -> None:
+    # 경로/토큰별 한도가 아니므로 6개 경로를 번갈아 호출해도 예산을 공유합니다.
+    await check_rate_limit(redis, f"rl:volunteer:requests:{actor.uuid}", limit=60, window_seconds=60)
+    if write:
+        await check_rate_limit(redis, f"rl:volunteer:writes:{actor.uuid}", limit=20, window_seconds=60)
+
+
 def _authorizer(conn: Any, actor: Actor, request: Request):
     async def check(student_id: int, year_id: int) -> int:
         return await authorize_student_access(
@@ -71,7 +79,8 @@ async def create_plan(
     redis: Redis,
     payload: Annotated[PlanCreate, Form(media_type="multipart/form-data")],
 ) -> SrFormat[PlanView]:
-    data = await service.create_plan(database, actor, payload, redis)
+    await _limit(actor, redis, write=True)
+    data = await service.create_plan(database, actor, payload, redis, request=request)
     return SrFormat[PlanView].ok(data=data, status_code=201, message="봉사활동 사전 계획서가 제출되었습니다.")
 
 
@@ -87,6 +96,7 @@ async def list_plans(
     page: Annotated[int, Query(ge=1, le=10000)] = 1,
     size: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> SrFormat[PlanList]:
+    await _limit(actor, redis)
     paging = PaginationParams(page=page, size=size)
     data = await service.list_plans(
         conn, actor, paging, student_id=student_id, status=status, year=year, request=request
@@ -102,6 +112,7 @@ async def get_plan(
     conn: Db,
     redis: Redis,
 ) -> SrFormat[PlanView]:
+    await _limit(actor, redis)
     return SrFormat[PlanView].ok(
         data=await service.get_plan(conn, actor, plan_id, authorizer=_authorizer(conn, actor, request), request=request)
     )
@@ -116,6 +127,7 @@ async def update_plan(
     conn: Db,
     redis: Redis,
 ) -> SrFormat[PlanView]:
+    await _limit(actor, redis, write=True)
     data = await service.mutate_plan(
         conn,
         actor,
@@ -137,6 +149,7 @@ async def delete_plan(
     redis: Redis,
     version: Annotated[int, Query(ge=1, le=2147483647)],
 ) -> SrFormat[PlanDeleted]:
+    await _limit(actor, redis, write=True)
     data = await service.mutate_plan(
         conn,
         actor,
@@ -158,6 +171,7 @@ async def review_plan(
     conn: Db,
     redis: Redis,
 ) -> SrFormat[PlanView]:
+    await _limit(actor, redis, write=True)
     data = await service.mutate_plan(
         conn,
         actor,

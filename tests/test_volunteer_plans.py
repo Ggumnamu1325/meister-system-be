@@ -49,7 +49,31 @@ class PlanCursor(FakeCursor):
         self._results, self.rowcount = [], 0
         if "INSERT INTO SYSTEM_AUDIT_LOGS" in norm and self.conn.fail_audit:
             raise RuntimeError("simulated audit outage")
-        if "SELECT YEAR_ID, YEAR FROM ACADEMIC_YEARS" in norm:
+        if "SELECT UUID, ROLE, MUST_CHANGE_PASSWORD, IS_DELETED FROM USERS" in norm:
+            self._results = [u.copy() for u in state.users if u["uuid"] == params[0]][:1]
+        elif "SELECT YEAR_ID, STATUS FROM ACADEMIC_YEARS" in norm:
+            self._results = [y.copy() for y in state.academic_years if y["year_id"] == params[0]][:1]
+        elif "SELECT S.STUDENT_ID, S.ENROLLMENT_STATUS" in norm:
+            self._results = [
+                dict(s, record_status=r["record_status"], grade=r["grade"], class_no=r["class"])
+                for s in state.students
+                for r in state.student_academic_records
+                if s["student_id"] == params[0]
+                and not s["is_deleted"]
+                and r["student_id"] == s["student_id"]
+                and r["year_id"] == params[1]
+                and any(u["uuid"] == s["uuid"] and not u["is_deleted"] for u in state.users)
+            ][:1]
+        elif "FROM TEACHER_YEARLY_ASSIGNMENTS TYA" in norm and "FOR SHARE" in norm:
+            self._results = [
+                dict(a, class_no=a.get("class"))
+                for a in state.teacher_yearly_assignments
+                if a["teacher_id"] == params[0]
+                and a["year_id"] == params[1]
+                and a["is_active"]
+                and any(t["teachers_id"] == params[0] and not t["is_deleted"] for t in state.teachers)
+            ][:1]
+        elif "SELECT YEAR_ID, YEAR FROM ACADEMIC_YEARS" in norm:
             self._results = [
                 y.copy()
                 for y in state.academic_years
@@ -218,11 +242,15 @@ class PlanConn(FakeConn):
     def __init__(self, state):
         super().__init__(state)
         self.queries = []
+        self.on_begin = None
 
     def cursor(self, *args, **kwargs):
         return PlanCursor(self)
 
     async def autocommit(self, enabled):
+        if not enabled and self.on_begin is not None:
+            hook, self.on_begin = self.on_begin, None
+            hook()
         await super().autocommit(enabled)
         if not enabled and self._snapshot is not None:
             self._snapshot["system_audit_logs"] = copy.deepcopy(self.state.system_audit_logs)
@@ -681,3 +709,106 @@ async def test_missing_and_inaccessible_plans_have_identical_responses(client, d
     for sid in (101, 2147483647):
         r = await client.get(BASE + f"?student_id={sid}", headers=general)
         assert r.status_code == 403 and r.json()["code"] == "FORBIDDEN_CLASS_ACCESS"
+
+
+@pytest.mark.security
+@pytest.mark.parametrize(
+    "method,path,login",
+    [
+        ("POST", BASE, "student21"),
+        ("GET", BASE, "student21"),
+        ("GET", BASE + "/123", "student21"),
+        ("PATCH", BASE + "/123", "student21"),
+        ("DELETE", BASE + "/123?version=1", "student21"),
+        ("PATCH", BASE + "/123/review", "homeroom21"),
+    ],
+)
+async def test_all_endpoints_share_rate_limit_before_plan_sql(
+    client, db_state, raw_redis, plan_conn, method, path, login
+):
+    actor = next(u for u in db_state.users if u["id"] == login)
+    await raw_redis.set("rl:volunteer:requests:" + actor["uuid"], "60")
+    start = len(plan_conn.queries)
+    kwargs = (
+        {"data": form()}
+        if method == "POST"
+        else (
+            {"json": {"status": "APPROVED", "version": 1}}
+            if path.endswith("review")
+            else {"json": {"version": 1, "title": "수정"}}
+            if method == "PATCH"
+            else {}
+        )
+    )
+    r = await client.request(method, path, headers=headers(db_state, login), **kwargs)
+    assert r.status_code == 429 and r.json()["code"] == "RATE_LIMIT_EXCEEDED", r.text
+    assert not any("VOLUNTEER_PLANS" in q or "INSERT INTO SYSTEM_AUDIT_LOGS" in q for q in plan_conn.queries[start:])
+
+
+@pytest.mark.security
+async def test_get_audit_is_bounded_and_contains_ip_and_context(client, db_state, raw_redis):
+    s = headers(db_state)
+    pid = (await client.post(BASE, headers=s, data=form())).json()["data"]["plan_id"]
+    uid = next(u["uuid"] for u in db_state.users if u["id"] == "student21")
+    await raw_redis.set("rl:volunteer:requests:" + uid, "59")
+    before = len(db_state.system_audit_logs)
+    h = {**s, "X-Request-ID": "partc-audit-001"}
+    assert (await client.get(f"{BASE}/{pid}", headers=h)).status_code == 200
+    assert (await client.get(f"{BASE}/{pid}", headers=h)).status_code == 429
+    logs = db_state.system_audit_logs[before:]
+    assert len(logs) == 1
+    assert logs[0]["ip_address"] == "127.0.0.1"
+    import json
+
+    detail = json.loads(logs[0]["details"])
+    assert detail["request_id"] == "partc-audit-001" and detail["method"] == "GET"
+    assert detail["student_id"] == 101 and detail["version"] == 1
+
+
+@pytest.mark.security
+async def test_pure_admin_review_is_traced_in_same_transaction(client, db_state):
+    import json
+
+    admin_uuid = next(u["uuid"] for u in db_state.users if u["id"] == "admin01")
+    db_state.teachers[:] = [t for t in db_state.teachers if t["uuid"] != admin_uuid]
+
+    pid = (await client.post(BASE, headers=headers(db_state), data=form())).json()["data"]["plan_id"]
+    r = await client.patch(
+        f"{BASE}/{pid}/review", headers=headers(db_state, "admin01"), json={"status": "APPROVED", "version": 1}
+    )
+    assert r.status_code == 200, r.text
+    log = next(a for a in db_state.system_audit_logs if a["action_type"] == "VOLUNTEER_PLAN_REVIEW")
+    actor_uuid = next(u["uuid"] for u in db_state.users if u["id"] == "admin01")
+    detail = json.loads(log["details"])
+    assert log["actor_uuid"] == detail["reviewer_uuid"] == actor_uuid
+    assert log["target_id"] == str(pid) and log["ip_address"]
+    assert detail["before"] == {"status": "SUBMITTED", "version": 1}
+    assert detail["after"] == {"status": "APPROVED", "version": 2}
+    assert db_state.volunteer_plans[0]["reviewer_id"] is None  # 교사 FK에 관리자 UUID를 주입하지 않습니다.
+
+
+@pytest.mark.security
+async def test_assignment_revoked_before_mutation_lock_blocks_write(client, db_state, plan_conn):
+    pid = (await client.post(BASE, headers=headers(db_state), data=form())).json()["data"]["plan_id"]
+    plan_conn.on_begin = lambda: db_state.teacher_yearly_assignments[0].update(is_active=False)
+    r = await client.patch(
+        f"{BASE}/{pid}/review", headers=headers(db_state, "homeroom21"), json={"status": "APPROVED", "version": 1}
+    )
+    assert r.status_code == 404, r.text
+    assert db_state.volunteer_plans[0]["status"] == "SUBMITTED"
+    assert not any(a["action_type"] == "VOLUNTEER_PLAN_REVIEW" for a in db_state.system_audit_logs)
+
+
+@pytest.mark.security
+async def test_grace_review_and_admin_cleanup_of_graduated_plan(client, db_state):
+    pid = (await client.post(BASE, headers=headers(db_state), data=form())).json()["data"]["plan_id"]
+    db_state.academic_years[0]["status"] = "GRACE_PERIOD"
+    r = await client.patch(
+        f"{BASE}/{pid}/review", headers=headers(db_state, "homeroom21"), json={"status": "REJECTED", "version": 1}
+    )
+    assert r.status_code == 200, r.text
+    db_state.students[0]["enrollment_status"] = "GRADUATED"
+    db_state.academic_years[0]["status"] = "CLOSED"
+    r = await client.delete(f"{BASE}/{pid}?version=2", headers=headers(db_state, "admin01"))
+    assert r.status_code == 200, r.text
+    assert db_state.volunteer_plans[0]["is_deleted"] is True
