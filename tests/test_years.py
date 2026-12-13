@@ -42,9 +42,13 @@ async def test_year_validation(client, monkeypatch):
 async def test_failed_audit_rolls_back(monkeypatch):
     conn = MagicMock()
     conn.autocommit, conn.commit, conn.rollback = AsyncMock(), AsyncMock(), AsyncMock()
-    monkeypatch.setattr(years, "write_audit_log", AsyncMock(side_effect=RuntimeError))
+    audit = AsyncMock(side_effect=RuntimeError)
+    monkeypatch.setattr(years, "record_audit_log", audit)
     with pytest.raises(RuntimeError):
-        await years.create_year(conn, SimpleNamespace(role="admin", uuid="test"), NewYear(year=2027))
+        await years.create_year(conn, SimpleNamespace(role="admin", uuid="test"), NewYear(year=2027), "127.0.0.1")
     conn.rollback.assert_awaited_once()
     conn.commit.assert_not_awaited()
     conn.autocommit.assert_awaited_with(True)
+    assert audit.await_args.kwargs["target_id"] == 2027
+    assert audit.await_args.kwargs["ip_address"] == "127.0.0.1"
+    assert audit.await_args.kwargs["details"] == {"year": 2027, "status": "GRACE_PERIOD"}

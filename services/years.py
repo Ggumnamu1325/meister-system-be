@@ -4,25 +4,26 @@ from datetime import UTC
 from asyncmy.cursors import DictCursor
 from asyncmy.errors import IntegrityError
 
-from core.audit import write_audit_log
+from core.audit import record_audit_log
 from core.exceptions import AppException, ErrorCode
 from schemas.common import KST, now_kst_iso
 from schemas.years import YearView
 
 
 @asynccontextmanager
-async def transaction(conn, actor, action, year):
+async def transaction(conn, actor, action, year, ip_address, details):
     await conn.autocommit(False)
     try:
         async with conn.cursor(cursor=DictCursor) as cur:
             yield cur
-        await write_audit_log(
+        await record_audit_log(
             conn,
-            actor_uuid=actor.uuid if actor else None,
-            actor_role=actor.role if actor else "system",
+            actor=actor,
             action_type=action,
             target_type="academic_years",
             target_id=year,
+            ip_address=ip_address,
+            details=details,
             raise_on_error=True,
         )
         await conn.commit()
@@ -63,8 +64,10 @@ async def lock_year(cur, year):
     return row["year_id"]
 
 
-async def create_year(conn, actor, body):
-    async with transaction(conn, actor, "CREATE_YEAR", body.year) as cur:
+async def create_year(conn, actor, body, ip_address):
+    async with transaction(
+        conn, actor, "CREATE_YEAR", body.year, ip_address, {"year": body.year, "status": body.status}
+    ) as cur:
         await cur.execute(
             """INSERT INTO academic_years(year,status,is_activated,archived_at)
             VALUES (%s,%s,%s,IF(%s='CLOSED',UTC_TIMESTAMP(),NULL))""",
@@ -73,9 +76,11 @@ async def create_year(conn, actor, body):
     return body
 
 
-async def change_year(conn, actor, year, body):
+async def change_year(conn, actor, year, body, ip_address):
     active = body.status == "ACTIVE"
-    async with transaction(conn, actor, "CHANGE_YEAR", year) as cur:
+    async with transaction(
+        conn, actor, "CHANGE_YEAR", year, ip_address, {"year": year, "status": body.status, "is_activated": active}
+    ) as cur:
         year_id = await lock_year(cur, year)
         await cur.execute(
             """UPDATE academic_years SET status=%s,is_activated=%s,
