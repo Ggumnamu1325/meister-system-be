@@ -143,7 +143,7 @@ async def test_mysql_records_budget_race_scope_version_and_audit(monkeypatch, tm
             with pytest.raises(AppException) as denied:
                 await service.get_record(first, teacher, foreign.volunteer_id)
             assert denied.value.error_code == ErrorCode.NOT_FOUND
-            listing = await service.list_records(first, teacher, PaginationParams())
+            listing = await service.list_records(first, teacher, PaginationParams(), student_id=students[0])
             assert listing.total == 1 and listing.items[0].volunteer_id == record.volunteer_id
             versions = await asyncio.wait_for(
                 asyncio.gather(
@@ -206,7 +206,7 @@ async def test_mysql_records_budget_race_scope_version_and_audit(monkeypatch, tm
             assert cap.value.error_code == ErrorCode.VOLUNTEER_ASSISTANT_SEMESTER_LIMIT_EXCEEDED
             async with first.cursor() as cur:
                 await cur.execute("UPDATE students SET is_deleted=TRUE WHERE student_id=%s", (students[1],))
-            assert (await service.list_records(first, teacher, PaginationParams())).total == 11
+            assert (await service.list_records(first, teacher, PaginationParams(), student_id=students[0])).total == 11
             deleted = await service.mutate_record(first, student, record.volunteer_id, version=2, delete=True)
             assert deleted.version == 3
         finally:
