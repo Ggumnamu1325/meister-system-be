@@ -2876,6 +2876,24 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
 
 ## 6. 파트 C 엔드포인트 상세 명세
 
+### VOL-01~06 구현 계약 보충 (Part C / issue #10)
+
+- 입력·응답의 정식 필드는 DB/OpenAPI와 동일한 `title`, `estimated_hours`입니다. PATCH에서만 기존 `activity_name`, `expected_hours`를 호환 입력으로 받으며, 응답은 정식 이름을 사용합니다.
+- 성공 응답 DTO 전체 필드 및 필수 여부는 `openapi_v2.yaml`의 `PartCPlanView`, `PartCPlanList`, `PartCPlanDeleted`를 기준으로 합니다. 아래 JSON 예시는 일부 필드만 보여줍니다. 디스크 경로·원본 파일명·학생 이름은 응답하지 않습니다. `has_attachment`와 UUID 기반 논리 경로 `attachment_path`를 제공하며, 첨부는 기존 `POST /uploads/ticket`의 소유권 검사 및 60초 일회용 티켓으로만 다운로드합니다.
+- POST는 `multipart/form-data`이며 미정의 필드(학생 ID·학년도·상태·심사자·파일 경로 포함)를 거부합니다. 파일은 기존 `core/storage.py`로만 검증·저장합니다. 실패한 생성의 파일은 코어 삭제 함수로 정리합니다. 첨부는 공통 업로드와 동일한 Redis 키로 10회/분·100회/일·500MB/일 쿼터를 소비합니다. 파일 저장·Zip/XLSX 파싱·Redis 처리는 DB 세션/트랜잭션/락이 없는 구간에서 수행합니다. SQL 실패·연도 변경·세션 폐기 시 파일 삭제 후 영수증 기반 Lua로 이 업로드의 바이트만 한 번 환급합니다. 영수증은 같은 일일 버킷과 동시에 만료되므로 새 날짜 사용량을 차감하지 않습니다. 횟수는 시도 횟수이므로 환급하지 않습니다. Redis 장애 시 Fail-Closed로 중단하며 환급 영수증은 해당 버킷 TTL 내에만 유효합니다.
+- PATCH 수정/심사 JSON의 `version`, DELETE 쿼리의 `version`은 필수입니다. 갱신 시 버전을 증가시키고 오래된 버전은 `409 OPTIMISTIC_LOCK_CONFLICT`로 거부합니다.
+- SUBMITTED/REJECTED 건만 수정·취소할 수 있습니다. 반려 건 수정은 SUBMITTED로 재제출되며 이전 심사 정보는 초기화됩니다. 심사는 SUBMITTED에서만 가능합니다. 승인되거나 실적이 연결된 건은 삭제할 수 없습니다(`409 CONFLICT`).
+- 수정은 작성 학생만, 삭제는 작성 학생 또는 관리자만 가능합니다. 심사는 해당 학년도의 담당 정담임/부담임 또는 관리자만 가능합니다. 학생·교사의 목록과 상세에 소유권·학급 격리를 적용합니다.
+- 생성·학생 수정은 ACTIVE 학년도에만 허용합니다. 새 계획서는 해당 학년도(3월 1일~다음 해 2월 말)의 재학 학생에게 생성합니다. 담당 교사·관리자는 ACTIVE/GRACE_PERIOD 계획서를 심사할 수 있습니다. 관리자는 CLOSED 학년도나 비재학 학생의 승인 전 계획서를 정리할 수 있지만 승인되거나 실적이 연결된 계획서는 삭제하지 못합니다. 그 외 비재학 학생의 데이터는 읽기 전용입니다. 응답 시각은 UTC DB 세션 값을 KST로 변환합니다.
+- 예정 시간 계산은 양수 Decimal·0.5시간 단위로 유지하며 JSON 응답의 `estimated_hours`는 문자열이 아닌 number입니다. 단일 날짜는 평일 2h/주말 8h, 휴일·수업 없음·특별 사유가 있으면 8h 이내입니다. 다일 계획은 일별 상한의 합을 예정 시간의 상한으로 사용합니다. 교내 도우미는 INSCHOOL만 허용하고 한 계획의 예정 시간도 20h를 넘을 수 없습니다.
+- 계획 승인은 실적 시간 확정이 아닙니다. 여러 실적을 합친 일일 상한·도우미 학기당 20h·징계 제외·85h 누적은 후속 VOL-07~23 실적 등록/승인 단계에서 검증해야 합니다.
+- 여섯 경로는 계정별 전체 요청 60회/분 및 변경 20회/분 예산을 공유합니다. 초과 시 `429 RATE_LIMIT_EXCEEDED`이며 계획서 조회 및 감사 INSERT 전에 차단합니다. 허용된 민감 조회 감사는 샘플링/생략하지 않습니다.
+- 목록의 count/page SQL은 학생·사용자 Soft Delete 필터와 실제 연도별 담임 EXISTS 조건을 같이 적용합니다. 행별 코어 조회를 반복하지 않으며 100건에도 서비스 SQL 4회(교사 선행 검사·count·page·audit)로 일정합니다. ACTIVE가 0건인 과도기에는 실제 GRACE_PERIOD/최신 연도 배정을 확인합니다.
+- 일반교사는 계획서 또는 `student_id` 대상 조회 전에 `403 FORBIDDEN_CLASS_ACCESS`로 차단합니다. 허용 역할의 단건 요청에서 미존재·삭제·타인·타 학급은 동일한 `404 NOT_FOUND`입니다. 교사의 목록 필터는 접근 가능한 행만 반환하므로 타 학급/미존재 학생 모두 빈 목록입니다. 학생의 본인 외 목록 필터는 대상 조회 없이 동일한 403입니다.
+- 변경은 연도→행위자/학생 학적/교사 배정→계획서 순으로 잠그고 코어 인가를 트랜잭션 안에서 다시 검증합니다. 첨부 처리 후에는 JWT·실시간 계정/역할·활성 연도를 재검증합니다.
+- 감사 로그는 IP·요청 ID·메서드·학생/학년도 PK·상태/버전 및 변경 전후를 남기고 이름·학번·본문·원본 파일명은 저장하지 않습니다. 순수 관리자 심사는 교사 FK인 `reviewer_id`에 UUID를 넣지 않고, 같은 트랜잭션의 `system_audit_logs.actor_uuid`와 `details.reviewer_uuid`·대상 계획서 ID·판정·버전으로 DB 추적합니다. 별도 스키마/마이그레이션 변경은 없습니다.
+- 조회와 변경 모두 감사 로그를 기록하며 변경과 동일 트랜잭션으로 묶습니다. 감사 기록 실패는 `500 INTERNAL_SERVER_ERROR`로 중단·롤백합니다. Redis 장애는 기존 인증 코어가 `503`으로 차단합니다.
+
 ### [VOL-01] 비포털 개인 봉사활동 사전 계획서 제출
 - **Method & Path**: `POST /api/v2/volunteer/plans`
 - **인가(RBAC)**: 학생 본인 (`role == "student"`)
@@ -2946,11 +2964,11 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
         {
           "plan_id": 12,
           "student_id": 101,
-          "activity_name": "동백섬 환경정화 및 생태보호",
+          "title": "동백섬 환경정화 및 생태보호",
           "organization": "해운대구 자원봉사센터",
           "start_date": "2026-05-15",
           "end_date": "2026-05-15",
-          "expected_hours": 4.0,
+          "estimated_hours": 4.0,
           "is_holiday": true,
           "status": "APPROVED",
           "created_at": "2026-05-01T09:00:00+09:00"
@@ -2969,7 +2987,7 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
   ```
 - **Error Responses**:
   - `401 UNAUTHORIZED`: 토큰 미제출
-  - `403 FORBIDDEN_CLASS_ACCESS`: 교사의 타 학급 학생 계획서 접근
+  - `403 FORBIDDEN_CLASS_ACCESS`: 일반교사의 목록 접근 (타 학급/미존재 학생 필터는 빈 목록)
   - `503 SERVICE_UNAVAILABLE`: 조회 장애
 
 ### [VOL-03] 사전 계획서 단건 상세 조회
@@ -2986,13 +3004,11 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
     "data": {
       "plan_id": 12,
       "student_id": 101,
-      "student_name": "홍길동",
-      "activity_name": "동백섬 환경정화 및 생태보호",
+      "title": "동백섬 환경정화 및 생태보호",
       "organization": "해운대구 자원봉사센터",
-      "location": "부산 해운대구 동백로 일대",
       "start_date": "2026-05-15",
       "end_date": "2026-05-15",
-      "expected_hours": 4.0,
+      "estimated_hours": 4.0,
       "is_holiday": true,
       "plan_content": "해안가 쓰레기 수거 및 해양 생태계 보존 캠페인 참여",
       "status": "APPROVED",
@@ -3007,7 +3023,7 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
   ```
 - **Error Responses**:
   - `401 UNAUTHORIZED`: 미인증
-  - `403 FORBIDDEN`: 타인 계획서 IDOR 차단
+  - `404 NOT_FOUND`: 미존재·삭제·타인·타 학급 계획서에 동일 응답
   - `404 NOT_FOUND`: 계획서 미존재
   - `503 SERVICE_UNAVAILABLE`: 서버 오류
 
@@ -3020,10 +3036,12 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
   ```json
   {
     "type": "object",
+    "required": ["version"],
     "properties": {
-      "activity_name": { "type": "string" },
+      "version": { "type": "integer", "minimum": 1 },
+      "title": { "type": "string" },
       "organization": { "type": "string" },
-      "expected_hours": { "type": "number" },
+      "estimated_hours": { "type": "number" },
       "plan_content": { "type": "string" }
     }
   }
@@ -3031,8 +3049,9 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
 - **Request Body Example**:
   ```json
   {
-    "activity_name": "동백섬 및 송정해수욕장 환경정화",
-    "expected_hours": 4.0,
+    "version": 1,
+    "title": "동백섬 및 송정해수욕장 환경정화",
+    "estimated_hours": 4.0,
     "plan_content": "활동 구역 추가 및 세부 계획 보완"
   }
   ```
@@ -3045,7 +3064,7 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
     "data": {
       "plan_id": 12,
       "status": "SUBMITTED",
-      "expected_hours": 4.0,
+      "estimated_hours": 4.0,
       "updated_at": "2026-05-03T10:00:00+09:00"
     },
     "metadata": null,
@@ -3057,7 +3076,7 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
 - **Error Responses**:
   - `400 VALIDATION_ERROR`: 이미 승인된 계획서 수정 시도
   - `401 UNAUTHORIZED`: 미인증
-  - `403 FORBIDDEN`: 본인 계획서 아님
+  - `404 NOT_FOUND`: 미존재·삭제·타인 계획서에 동일 응답
   - `404 NOT_FOUND`: 계획서 부재
   - `503 SERVICE_UNAVAILABLE`: 수정 처리 실패
 
@@ -3085,7 +3104,7 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
 - **Error Responses**:
   - `400 CONFLICT`: 이미 승인되었거나 확인서가 제출된 계획서의 삭제 시도
   - `401 UNAUTHORIZED`: 미인증
-  - `403 FORBIDDEN`: 본인 아님
+  - `404 NOT_FOUND`: 미존재·삭제·타인 계획서에 동일 응답
   - `404 NOT_FOUND`: 계획서 미존재
   - `503 SERVICE_UNAVAILABLE`: 서버 장애
 
@@ -3109,7 +3128,6 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
     "data": {
       "plan_id": 101,
       "status": "APPROVED",
-      "reviewer_name": "김교사",
       "reviewed_at": "2026-11-16T13:35:00+09:00",
       "version": 2
     },
@@ -4299,9 +4317,9 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
 - [ ] **C-1. 신규 봉사시간 데이터베이스 스키마 생성 및 마이그레이션**:
   - [ ] `volunteer_plans` (비포털 사전 계획서) 테이블 DDL 실행 및 인덱스 설정
   - [ ] `volunteer_records` (봉사 실적 원장) 테이블 DDL 실행 및 인덱스 설정
-- [ ] **C-2. 비포털 사전 계획서 라이프사이클 엔진 구현**:
-  - [ ] 계획서 제출(`POST /plans`), 대기 건 수정/취소(`PATCH`, `DELETE`) 구현
-  - [ ] 교사 계획서 심사(`PATCH /plans/{id}/review`) 및 낙관적 락 가드 구현
+- [x] **C-2. 비포털 사전 계획서 라이프사이클 엔진 구현**:
+  - [x] 계획서 제출(`POST /plans`), 대기·반려 건 수정/취소(`PATCH`, `DELETE`) 구현
+  - [x] 교사 계획서 심사(`PATCH /plans/{id}/review`) 및 낙관적 락 가드 구현
 - [ ] **C-3. 비즈니스 상한 검증 엔진 (`VolunteerValidator`) 구축**:
   - [ ] 평일 기본 2시간 초과 시 `special_reason` 또는 `has_no_classes=true` 필수 검증
   - [ ] 휴일 8시간 초과 차단 검증
