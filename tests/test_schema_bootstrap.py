@@ -10,12 +10,10 @@ def test_upgrade_old_and_current_schema(monkeypatch, existing):
     spec = importlib.util.spec_from_file_location("year_migration", Path("alembic/versions/0002_years.py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    inspector = MagicMock()
-    inspector.get_columns.return_value = [{"name": "created_at"}] if existing else []
-    inspector.get_indexes.return_value = [{"name": "uq_single_active"}] if existing else []
+    conn = MagicMock()
+    conn.execute.return_value.scalar.return_value = int(existing)
     monkeypatch.setattr(mod.context, "is_offline_mode", lambda: False)
-    monkeypatch.setattr(mod.op, "get_bind", lambda: None)
-    monkeypatch.setattr(mod, "inspect", lambda _: inspector)
+    monkeypatch.setattr(mod.op, "get_bind", lambda: conn)
     execute = MagicMock()
     monkeypatch.setattr(mod.op, "execute", execute)
     mod.upgrade()

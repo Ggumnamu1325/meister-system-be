@@ -1,6 +1,6 @@
 """학년도 생성 시각 및 단일 활성 연도 제약."""
 
-from sqlalchemy import inspect
+from sqlalchemy import text
 
 from alembic import context, op
 
@@ -10,10 +10,18 @@ down_revision = "0002_cert_policy_default_b"
 
 def upgrade():
     offline = context.is_offline_mode()
-    inspector = None if offline else inspect(op.get_bind())
-    if offline or "created_at" not in {c["name"] for c in inspector.get_columns("academic_years")}:
+    conn = None if offline else op.get_bind()
+    has_column = False if offline else conn.execute(text(
+        "SELECT COUNT(*) FROM information_schema.COLUMNS "
+        "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='academic_years' AND COLUMN_NAME='created_at'"
+    )).scalar()
+    if not has_column:
         op.execute("ALTER TABLE academic_years ADD COLUMN created_at DATETIME NULL")
-    if offline or "uq_single_active" not in {i["name"] for i in inspector.get_indexes("academic_years")}:
+    has_index = False if offline else conn.execute(text(
+        "SELECT COUNT(*) FROM information_schema.STATISTICS "
+        "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='academic_years' AND INDEX_NAME='uq_single_active'"
+    )).scalar()
+    if not has_index:
         op.execute("""ALTER TABLE academic_years
             ADD UNIQUE INDEX uq_single_active ((CASE WHEN status='ACTIVE' THEN 1 ELSE NULL END))""")
     op.execute("ALTER TABLE academic_years MODIFY COLUMN created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP")
