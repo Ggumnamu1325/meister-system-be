@@ -187,6 +187,13 @@ def test_student_and_cumulative_certification_net_demerits_lowercase_appeal_and_
         {"type": "demerit", "points": 2, "is_reflected": True, "is_deleted": False},
         {"type": "+", "points": 5, "is_reflected": True, "is_deleted": False},
     ]
+    # 순벌점만 달라지는 졸업 판정을 위해 나머지 네 영역도 달성한다.
+    for aid in range(2, 6):
+        areas.append({
+            "area_id": aid, "name": str(aid), "max_score": 100,
+            "thresholds": {"s_threshold_pct": 90, "a_threshold_pct": 80, "b_threshold_pct": 70},
+        })
+        submissions.append({"area_id": aid, "item_id": aid, "status_code": 3, "granted_score": 80})
     volunteers = [
         {"status": "APPROVED", "approved_hours": 90, "is_counted_as_volunteer": True, "is_disciplinary": False}
     ]
