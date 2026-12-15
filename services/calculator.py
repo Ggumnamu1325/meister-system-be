@@ -636,7 +636,7 @@ def calculate_student_certification(
             bucket_key = sub.get("grade")
 
         # DATA-01: target_grade가 지정된 항목은 해당 학년 학생에게만 인정
-        if student_grade is not None and target_grade is not None and int(target_grade) != int(student_grade):
+        if student_grade is not None and target_grade is not None and int(target_grade) not in (0, int(student_grade)):
             continue
 
         if iid:
