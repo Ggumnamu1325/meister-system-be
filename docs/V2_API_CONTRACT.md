@@ -1167,6 +1167,7 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
 
 
 ### [YRC-02] 신규 학년도 생성
+- CLOSED 직접 생성은 보관용으로 허용하며 이후 재개방은 지원하지 않는다. 신규 운영 준비는 GRACE_PERIOD를 사용한다.
 - **Method & Path**: `POST /api/v2/years`
 - **인가(RBAC)**: 관리자 전용 (`role == "admin"`)
 - **Request Body Example**:
