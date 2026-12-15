@@ -6,13 +6,14 @@ routers/system.py - Part A 관리자 운영, 코드북, 감사 로그, 스토리
 from __future__ import annotations
 
 import contextlib
+import html
 import logging
 import secrets
 import string
 import time
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Body, Depends, Query, Request
 
 try:
     from asyncmy.cursors import DictCursor
@@ -23,11 +24,12 @@ from core.audit import AuditAction, record_audit_log
 from core.authorization import Actor, get_current_user, require_roles
 from core.circuit_breaker import StrictRedisWrapper
 from core.database import get_db, get_redis
+from core.email import send_email, validate_email_format
 from core.exceptions import AppException, ErrorCode, RedisUnavailableError
 from core.pagination import build_page_metadata
 from core.security import check_rate_limit, get_client_ip, hash_password, revoke_all_user_tokens
 from core.storage import delete_upload_files_safely, find_and_clean_orphan_files
-from schemas.auth import StorageGcRequest, SystemPurgeRequest
+from schemas.auth import AdminResetPasswordRequest, GraduatePurgeRequest, StorageGcRequest, SystemPurgeRequest
 from schemas.common import SrFormat
 
 system_router = APIRouter(tags=["Part A - Platform & Auth"])
@@ -68,17 +70,19 @@ def _generate_temp_password(length: int = 12) -> str:
 async def admin_reset_password(
     user_uuid: str,
     request: Request,
+    req: AdminResetPasswordRequest | None = Body(default=None),
     actor: Actor = Depends(require_roles("admin")),
     conn: Any = Depends(get_db),
     redis: StrictRedisWrapper = Depends(get_redis),
 ) -> dict[str, Any]:
-    """[AUTH-12] 관리자 비밀번호 강제 초기화 (must_change_password=TRUE, 전역 세션 무효화)."""
+    """[AUTH-12] 관리자 비밀번호 강제 초기화 (must_change_password=TRUE, 전역 세션 무효화, 선택적 이메일 알림)."""
     client_ip = get_client_ip(request)
     await check_rate_limit(redis, f"rl:admin_reset_pw:{actor.uuid}", limit=20, window_seconds=60)
+    notify_email = req.notify_email if req is not None else True
 
     async with conn.cursor(**_cursor_kwargs()) as cur:
         await cur.execute(
-            "SELECT uuid, id FROM users WHERE uuid = %s AND is_deleted = FALSE LIMIT 1",
+            "SELECT uuid, id, email FROM users WHERE uuid = %s AND is_deleted = FALSE LIMIT 1",
             (user_uuid,),
         )
         target = await cur.fetchone()
@@ -111,6 +115,7 @@ async def admin_reset_password(
             target_id=user_uuid,
             target_name=target["id"],
             ip_address=client_ip,
+            details={"notify_email": notify_email},
         )
         await revoke_all_user_tokens(redis, user_uuid)
         await conn.commit()
@@ -130,12 +135,40 @@ async def admin_reset_password(
             type(exc).__name__,
         )
 
+    email_notified = False
+    target_email = target.get("email")
+    if notify_email and target_email and validate_email_format(str(target_email)):
+        try:
+            safe_login_id = html.escape(str(target["id"]))
+            safe_temp_pw = html.escape(temp_pw)
+            subject = "[BSSM 마이스터 인증제] 관리자 비밀번호 초기화 안내"
+            html_body = (
+                f"<p>안녕하세요, <strong>{safe_login_id}</strong>님.</p>"
+                "<p>관리자에 의해 비밀번호가 임시 비밀번호로 초기화되었습니다.</p>"
+                f"<p>임시 비밀번호: <code>{safe_temp_pw}</code></p>"
+                "<p>로그인 후 즉시 새 비밀번호로 변경해 주세요.</p>"
+            )
+            text_body = (
+                f"안녕하세요, {target['id']}님.\n"
+                f"관리자에 의해 비밀번호가 초기화되었습니다. 임시 비밀번호: {temp_pw}\n"
+                "로그인 후 즉시 새 비밀번호로 변경해 주세요."
+            )
+            await send_email(str(target_email), subject, html_body, text_content=text_body)
+            email_notified = True
+        except (AppException, OSError, TimeoutError, RuntimeError) as exc:
+            logger.warning(
+                "관리자 비밀번호 초기화 이메일 발송 실패 (user_uuid=%s, exc=%s)",
+                user_uuid,
+                type(exc).__name__,
+            )
+
     return SrFormat.ok(
         data={
             "user_uuid": user_uuid,
             "login_id": target["id"],
             "temp_password": temp_pw,
             "must_change_password": True,
+            "email_notified": email_notified,
         },
         message="비밀번호가 성공적으로 초기화되었습니다.",
     ).model_dump()
@@ -554,7 +587,7 @@ async def purge_soft_deleted_records(
 
 @system_router.post("/admin/graduates/purge")
 async def purge_expired_graduates(
-    req: SystemPurgeRequest,
+    req: GraduatePurgeRequest,
     request: Request,
     actor: Actor = Depends(require_roles("admin")),
     conn: Any = Depends(get_db),
@@ -565,12 +598,19 @@ async def purge_expired_graduates(
     purged_uuids: list[str] = []
     purged_count = 0
     deleted_files = 0
+    cutoff_str = req.cutoff_date.isoformat() if req.cutoff_date is not None else None
 
     if req.dry_run:
         async with conn.cursor(**_cursor_kwargs()) as cur:
-            await cur.execute(
-                "SELECT student_id, uuid FROM students WHERE retention_until IS NOT NULL AND retention_until < CURDATE()"
-            )
+            if cutoff_str is not None:
+                await cur.execute(
+                    "SELECT student_id, uuid FROM students WHERE retention_until IS NOT NULL AND retention_until < %s",
+                    (cutoff_str,),
+                )
+            else:
+                await cur.execute(
+                    "SELECT student_id, uuid FROM students WHERE retention_until IS NOT NULL AND retention_until < CURDATE()"
+                )
             purged_count = len(list(await cur.fetchall() or []))
         await record_audit_log(
             conn,
@@ -578,16 +618,22 @@ async def purge_expired_graduates(
             action_type=AuditAction.PII_PURGE,
             target_type="students",
             ip_address=get_client_ip(request),
-            details={"dry_run": True, "purged_students": purged_count, "deleted_files": 0},
+            details={"dry_run": True, "cutoff_date": cutoff_str, "purged_students": purged_count, "deleted_files": 0},
         )
     else:
         await redis.ping()
         await conn.autocommit(False)
         try:
             async with conn.cursor(**_cursor_kwargs()) as cur:
-                await cur.execute(
-                    "SELECT student_id, uuid FROM students WHERE retention_until IS NOT NULL AND retention_until < CURDATE() FOR UPDATE"
-                )
+                if cutoff_str is not None:
+                    await cur.execute(
+                        "SELECT student_id, uuid FROM students WHERE retention_until IS NOT NULL AND retention_until < %s FOR UPDATE",
+                        (cutoff_str,),
+                    )
+                else:
+                    await cur.execute(
+                        "SELECT student_id, uuid FROM students WHERE retention_until IS NOT NULL AND retention_until < CURDATE() FOR UPDATE"
+                    )
                 expired_rows = list(await cur.fetchall() or [])
                 purged_count = len(expired_rows)
                 for stu in expired_rows:
@@ -606,6 +652,7 @@ async def purge_expired_graduates(
                 ip_address=get_client_ip(request),
                 details={
                     "dry_run": False,
+                    "cutoff_date": cutoff_str,
                     "purged_students": purged_count,
                     "planned_files": len(files_to_unlink),
                 },
@@ -624,7 +671,12 @@ async def purge_expired_graduates(
         deleted_files = await delete_upload_files_safely(files_to_unlink)
 
     return SrFormat.ok(
-        data={"dry_run": req.dry_run, "expired_students": purged_count, "deleted_files": deleted_files},
+        data={
+            "dry_run": req.dry_run,
+            "cutoff_date": cutoff_str,
+            "expired_students": purged_count,
+            "deleted_files": deleted_files,
+        },
         message="만료 학생 개인정보 파기가 완료되었습니다." if not req.dry_run else "만료 학생 개인정보 파기 대상 시뮬레이션 결과를 조회했습니다.",
     ).model_dump()
 

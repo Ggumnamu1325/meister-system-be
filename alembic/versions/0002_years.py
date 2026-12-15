@@ -3,7 +3,7 @@
 from alembic import op
 
 revision = "0002_years"
-down_revision = "0001_baseline_v2"
+down_revision = "0002_cert_policy_default_b"
 
 
 def upgrade():

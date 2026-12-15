@@ -594,6 +594,15 @@ class FakeCursor:
             self._results = [dict(u) for u in db.users if u["uuid"] == u_uuid and not u["is_deleted"]][:1]
             return
 
+        if "SELECT UUID, ID, EMAIL FROM USERS WHERE UUID = %S AND IS_DELETED = FALSE" in norm_upper:
+            u_uuid = params[0]
+            self._results = [
+                {"uuid": u["uuid"], "id": u["id"], "email": u.get("email")}
+                for u in db.users
+                if u["uuid"] == u_uuid and not u["is_deleted"]
+            ][:1]
+            return
+
         if "SELECT UUID, ID FROM USERS WHERE UUID = %S AND IS_DELETED = FALSE" in norm_upper:
             u_uuid = params[0]
             self._results = [{"uuid": u["uuid"], "id": u["id"]} for u in db.users if u["uuid"] == u_uuid and not u["is_deleted"]][:1]
@@ -1107,11 +1116,11 @@ class FakeCursor:
 
         # purge counts / expired students / deletes
         if "SELECT STUDENT_ID, UUID FROM STUDENTS WHERE RETENTION_UNTIL IS NOT NULL" in norm_upper:
-            today_str = datetime.now(UTC).strftime("%Y-%m-%d")
+            cutoff_str = str(params[0])[:10] if params else datetime.now(UTC).strftime("%Y-%m-%d")
             self._results = [
                 {"student_id": s["student_id"], "uuid": s["uuid"]}
                 for s in db.students
-                if s.get("retention_until") and str(s["retention_until"])[:10] < today_str
+                if s.get("retention_until") and str(s["retention_until"])[:10] < cutoff_str
             ]
             return
         if "RETENTION_UNTIL IS NOT NULL" in norm_upper:
