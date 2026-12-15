@@ -906,8 +906,7 @@ def calculate_cumulative_certification(
             continue
         if vol.get("is_disciplinary", False):
             continue
-        hours = vol.get("approved_hours") if vol.get("approved_hours") is not None else vol.get("applied_hours")
-        cumulative_hours += to_decimal(hours, "0")
+        cumulative_hours += to_decimal(vol.get("approved_hours"), "0")
 
     required_hours_d = to_decimal(required_volunteer_hours, "85.0")
     volunteer_ok = cumulative_hours >= required_hours_d
