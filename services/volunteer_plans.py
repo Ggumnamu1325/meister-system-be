@@ -138,7 +138,7 @@ async def create_plan(
         async with database() as conn:
             # 긴 파일 처리 중 세션이 폐기되거나 역할이 바뀌었을 수 있습니다.
             # Redis 및 인증 DB 재조회도 쓰기 트랜잭션 시작 전에 끝냅니다.
-            if actor.token:
+            if actor.token and saved is not None:
                 actor = await authenticate_bearer_token(token=actor.token, conn=conn, redis=redis)
             if actor.role != "student" or actor.student_id is None:
                 raise AppException(ErrorCode.FORBIDDEN)
