@@ -868,6 +868,7 @@ components:
           type: number
     GradeThreshold:
       type: object
+      description: 학년·영역별 동적 등급 급간 기준 (비율 필수 + 선택적 절대점수 하한 AND 동시 검증, 3년 누적 판정 시 grade=0 공통 급간 우선 적용)
       properties:
         area_id:
           type: integer
@@ -887,6 +888,18 @@ components:
         b_threshold_pct:
           type: number
           example: 70.0
+        s_min_score:
+          type: number
+          nullable: true
+          example: 81.0
+        a_min_score:
+          type: number
+          nullable: true
+          example: 72.0
+        b_min_score:
+          type: number
+          nullable: true
+          example: 63.0
       required:
       - area_id
       - area_name
@@ -4891,12 +4904,12 @@ paths:
                 dry_run:
                   type: boolean
                   default: true
-                retention_cutoff_date:
+                cutoff_date:
                   type: string
                   format: date
+                  nullable: true
+                  description: 만료 판정 기준일(YYYY-MM-DD, 미래 날짜 불가, 미지정 시 서버 현재 날짜). 하위 호환 별칭 retention_cutoff_date 지원.
                   example: '2024-02-28'
-              required:
-              - dry_run
       responses:
         '200':
           description: 보관 만료 정리 완료
@@ -4946,7 +4959,7 @@ paths:
       tags:
       - Part A - Platform & Auth
       summary: 소프트 삭제 데이터 영구 정리 (Purge)
-      description: '유예 기간(예: 30일)이 경과한 논리 삭제(is_deleted=true) 레코드를 DB에서 영구 삭제합니다.'
+      description: '유예 기간(기본 730일)이 경과한 논리 삭제(is_deleted=true) 레코드 및 만료 학생 PII를 영구 정리합니다.'
       requestBody:
         required: true
         content:
@@ -4957,16 +4970,18 @@ paths:
                 target:
                   type: string
                   enum:
-                  - users
-                  - submissions
-                  - points
                   - all
+                  - soft_deleted
+                  - expired_students
                   default: all
                 retention_days:
                   type: integer
-                  default: 30
-              required:
-              - target
+                  minimum: 1
+                  maximum: 3650
+                  default: 730
+                dry_run:
+                  type: boolean
+                  default: true
       responses:
         '200':
           description: 영구 정리 완료
