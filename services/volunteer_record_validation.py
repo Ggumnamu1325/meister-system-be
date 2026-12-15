@@ -1,0 +1,78 @@
+"""실적 합산 상한. 반드시 학생 FOR UPDATE 직렬화 아래에서 호출합니다."""
+
+from datetime import date
+from decimal import Decimal
+from typing import Any
+
+from asyncmy.cursors import DictCursor
+
+from core.exceptions import AppException, ErrorCode
+from services.volunteer_validation import validate_plan_hours
+
+
+def semester_for(day: date, school_year: int) -> int:
+    if not date(school_year, 3, 1) <= day < date(school_year + 1, 3, 1):
+        raise AppException(ErrorCode.VALIDATION_ERROR, "활동 일자는 대상 학년도 안에 있어야 합니다.")
+    return 1 if 3 <= day.month <= 8 else 2
+
+
+async def validate_record_budget(conn: Any, row: dict, *, exclude_id: int = 0) -> None:
+    validate_plan_hours(
+        start_date=row["activity_date"],
+        end_date=row["activity_date"],
+        hours=row["applied_hours"],
+        is_holiday=row["is_holiday"],
+        has_no_classes=row["has_no_classes"],
+        special_reason=row.get("special_reason"),
+        category=row["category"],
+    )
+    async with conn.cursor(cursor=DictCursor) as cur:
+        await cur.execute(
+            """SELECT COALESCE(SUM(CASE WHEN status = 'APPROVED'
+                 THEN COALESCE(approved_hours, applied_hours) ELSE applied_hours END), 0) AS hours
+               FROM volunteer_records WHERE student_id = %s AND activity_date = %s
+               AND volunteer_id <> %s AND is_deleted = FALSE AND is_disciplinary = FALSE
+               AND is_counted_as_volunteer = TRUE AND status IN ('SUBMITTED', 'APPROVED')""",
+            (row["student_id"], row["activity_date"], exclude_id),
+        )
+        daily = Decimal(str((await cur.fetchone())["hours"]))
+        exceptional = (
+            row["activity_date"].weekday() >= 5
+            or row["is_holiday"]
+            or row["has_no_classes"]
+            or bool(row.get("special_reason"))
+        )
+        if daily + row["applied_hours"] > (Decimal(8) if exceptional else Decimal(2)):
+            raise AppException(ErrorCode.VOLUNTEER_DAILY_LIMIT_EXCEEDED)
+        if row["category"] == "ASSISTANT":
+            await cur.execute(
+                """SELECT COALESCE(SUM(CASE WHEN status = 'APPROVED'
+                     THEN COALESCE(approved_hours, applied_hours) ELSE applied_hours END), 0) AS hours
+                   FROM volunteer_records WHERE student_id = %s AND year_id = %s AND semester = %s
+                   AND category = 'ASSISTANT' AND volunteer_id <> %s AND is_deleted = FALSE
+                   AND is_disciplinary = FALSE AND is_counted_as_volunteer = TRUE
+                   AND status IN ('SUBMITTED', 'APPROVED')""",
+                (row["student_id"], row["year_id"], row["semester"], exclude_id),
+            )
+            if Decimal(str((await cur.fetchone())["hours"])) + row["applied_hours"] > Decimal(20):
+                raise AppException(ErrorCode.VOLUNTEER_ASSISTANT_SEMESTER_LIMIT_EXCEEDED)
+
+
+async def validate_linked_plan(conn: Any, row: dict) -> None:
+    if row.get("plan_id") is None:
+        return  # DTO가 공식 확인번호를 필수로 요구. 증빙 진위는 후속 교사 심사에서 확인.
+    async with conn.cursor(cursor=DictCursor) as cur:
+        await cur.execute(
+            """SELECT plan_id, start_date, end_date, location_type, category FROM volunteer_plans
+               WHERE plan_id = %s AND student_id = %s AND year_id = %s
+               AND status = 'APPROVED' AND is_deleted = FALSE FOR SHARE""",
+            (row["plan_id"], row["student_id"], row["year_id"]),
+        )
+        plan = await cur.fetchone()
+    if (
+        plan is None
+        or not plan["start_date"] <= row["activity_date"] <= plan["end_date"]
+        or plan["location_type"] != row["location_type"]
+        or plan["category"] != row["category"]
+    ):
+        raise AppException(ErrorCode.INVALID_PLAN_STATE)

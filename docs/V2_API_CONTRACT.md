@@ -3142,218 +3142,37 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
 
 ---
 
-### [VOL-07] 봉사활동 사후 확인서 제출 / 일반 봉사 실적 신청
-- **Method & Path**: `POST /api/v2/volunteer/records`
-- **인가(RBAC)**: 학생 본인 (`role == "student"`)
-- **Request Headers**: `Content-Type: multipart/form-data`
-- **Form Parameters**:
-  - `plan_id` (int, 선택: 비포털 개인봉사인 경우 사전 승인된 계획서 ID 필수)
-  - `title` (string, 필수): 봉사활동명
-  - `location_type` (string, 필수): `"INSCHOOL"` | `"OUTSCHOOL"`
-  - `category` (string, 필수): `"GENERAL"` | `"ASSISTANT"`
-  - `assistant_type` (string, 선택): 교내도우미 세부 구분 (`"MEAL"` | `"BROADCAST"` | `"LIBRARY"` | `"ENV"`)
-  - `organization` (string, 필수): 주관 기관명
-  - `activity_date` (string, 필수): 활동 일자 (YYYY-MM-DD)
-  - `applied_hours` (number, 필수): 신청 시간
-  - `is_holiday` (boolean, 기본 false)
-  - `has_no_classes` (boolean, 기본 false)
-  - `special_reason` (string, 선택)
-  - `activity_content` (string, 필수): 활동 내용 요약
-  - `confirmation_number` (string, 선택): 1365 확인서 발급번호
-  - `file` (binary, 필수): 확인서/증빙 파일 (최대 50MB)
-- **Response Body (`201 Created`)**:
-  ```json
-  {
-    "status": 201,
-    "code": "SUCCESS",
-    "message": "봉사활동 확인서가 성공적으로 제출되었습니다.",
-    "data": {
-      "volunteer_id": 301,
-      "student_id": 101,
-      "title": "지역아동센터 소프트웨어 멘토링 봉사",
-      "applied_hours": 4.0,
-      "status": "SUBMITTED",
-      "is_counted_as_volunteer": true,
-      "version": 1,
-      "created_at": "2026-11-16T13:40:00+09:00"
-    },
-    "metadata": null,
-    "status_code": 201,
-    "success": true,
-    "error": null
-  }
-  ```
-- **Error Responses**:
-  - `400 INVALID_PLAN_STATE`: 연계된 사전 계획서가 승인 상태가 아님
-  - `400 VOLUNTEER_DAILY_LIMIT_EXCEEDED`: 일일 인정 상한 초과
-  - `400 VOLUNTEER_ASSISTANT_SEMESTER_LIMIT_EXCEEDED`: 교내도우미 학기당 20시간 초과
+### VOL-07~11 구현 계약 보충 (Part C / issue #18)
+
+- 기준 DB 명칭을 응답에 사용합니다: `volunteer_id`(URL은 `{record_id}`), `title`, `applied_hours`, `activity_content`, `source`, `SUBMITTED`. 과거 예제의 `record_id/activity_name/hours/content/PENDING` 표기를 정리합니다. PATCH 입력은 `activity_name/hours/content` 별칭도 허용하며 목록 `status=PENDING`은 `SUBMITTED`로 변환합니다. 중복 별칭·미정의 필드는 거부합니다.
+- POST는 multipart `title/location_type/category/organization/activity_date/applied_hours/activity_content/file` 필수입니다. 파일은 최대 50 MiB이며 DB 트랜잭션·커넥션 밖에서 공통 저장소로 검사·저장합니다. `ASSISTANT`는 INSCHOOL + `assistant_type`(MEAL/BROADCAST/LIBRARY/ENV)이 필수입니다. GENERAL은 assistant_type을 받지 않습니다.
+- 비포털 개인 봉사는 본인·동일 학년도·APPROVED·미삭제 `plan_id`가 필수이고 활동일이 계획 기간 안이며 장소/카테고리가 일치해야 합니다. 계획서가 없으면 포털 확인서의 `confirmation_number`가 필수입니다. 번호 존재 검사는 진위 검증이 아니며, 증빙 진위와 신청 사유는 후속 VOL-13 교사 심사에서 확인합니다. 확인번호/원본 파일명은 응답·감사 로그에서 제외합니다.
+- 학년도는 ACTIVE에서 서버가 결정하고 활동일은 해당 연도 3/1~다음 해 2월 말 범위여야 합니다. 학기는 3~8월=1학기, 9~2월=2학기로 서버 결정합니다. 생성 시 `student_id`, `registered_by_uuid`, `source=STUDENT`, `status=SUBMITTED`, `approved_hours=NULL`, `is_counted_as_volunteer=TRUE`, `is_disciplinary=FALSE`를 서버가 결정합니다.
+- 일일 2h/예외·휴일 8h 및 교내 도우미 학기 20h 상한은 기존 미삭제 `SUBMITTED` 신청 시간과 `APPROVED` 인정 시간의 합산으로 검사합니다. REJECTED/CANCELLED/징계/비산입 건은 제외하고 수정 시 본인 행은 합산에서 제외합니다. 졸업 85h 확정 집계는 승인 실적만 SSOT 계산기가 처리하므로 신청 단계에서 점수를 확정하지 않습니다.
+- 합산 경쟁을 막기 위해 연도 공유 잠금→행위자 확인→학생 FOR UPDATE→학적→연계 계획서/실적 순으로 짧게 잠급니다. 향후 VOL-13~17 실적 쓰기도 동일 학생 잠금 규약을 따라야 합니다.
+- GET 목록은 student_id/status/source/year/semester/page/size 필터와 PageMetadata를 지원합니다. 학생 본인, 실제 연도별 담임/부담임 학급, 관리자 범위만 반환하며 삭제 학생/계정은 SQL에서 제외합니다. 일반교사는 대상 조회 전에 403, 타인·타 학급·미존재 단건은 동일한 404입니다. 목록은 행별 N+1 조회를 하지 않습니다.
+- PATCH는 `version` 및 `title/organization/applied_hours/activity_content` 중 한 개 이상이 필요합니다. 본인 STUDENT 출처의 SUBMITTED/REJECTED 신청만 수정 가능하며 SUBMITTED로 재제출합니다. `file_path` 등 임의 파일 경로와 승인/출처/징계/소유권 필드 주입은 거부합니다. 파일 교체는 이번 범위에 포함하지 않습니다.
+- DELETE는 `?version=` 필수입니다. 본인 미승인 신청 또는 관리자 정리만 허용하고 승인 건 삭제는 금지합니다. 상태 CANCELLED + is_deleted + version 증가를 같은 트랜잭션에서 처리합니다. 관리자는 종료 연도·비재학 학생의 미승인 기록도 정리할 수 있습니다. 감사 로그는 모든 허용 조회·변경에 필수이며 실패하면 롤백합니다.
+- 두 봉사 도메인은 계정별 60회/분·변경 20회/분 예산을 공유하고 파싱/검증 전 적용합니다. 업로드 시도/바이트 쿼터, 실패 시 영수증 기반 환급, 커밋 결과 불확실 시 파일 보존도 공통입니다. 파일 다운로드는 기존 `/api/v2/uploads/ticket`의 코어 소유권 검사 및 일회용 티켓을 사용합니다.
+
+### [VOL-07] 확인서 제출
+`POST /api/v2/volunteer/records` — 학생, multipart DTO `PartCRecordCreate`, 201 `SrFormat[RecordView]`.
+
+### [VOL-08] 실적 목록
+`GET /api/v2/volunteer/records` — 학생/담임·부담임/관리자, 200 `SrFormat[RecordList]`.
+
+### [VOL-09] 실적 상세
+`GET /api/v2/volunteer/records/{record_id}` — 소유권/학급 인가, 200 `SrFormat[RecordView]`.
+
+### [VOL-10] 실적 수정
+`PATCH /api/v2/volunteer/records/{record_id}` — 신청 학생, JSON `PartCRecordUpdate`, 200 `SrFormat[RecordView]`.
+
+### [VOL-11] 실적 소프트 삭제
+`DELETE /api/v2/volunteer/records/{record_id}?version=1` — 신청 학생/관리자, 200 `SrFormat[RecordDeleted]`.
+
+오류는 표준 8필드 봉투를 사용합니다: 검증·상한·계획서 상태 400, 미인증 401, 역할/학적 403, 단건 비공개/미존재 404, 버전 충돌 409, 요청 제한 429, Redis 장애 503, 감사/내부 오류 500. 상세 요청/응답 스키마는 동기화된 `openapi_v2.yaml`의 PartCRecord DTO를 따릅니다.
 
 ---
-
-### [VOL-08] 봉사 실적 목록 페이징 조회
-- **Method & Path**: `GET /api/v2/volunteer/records`
-- **인가(RBAC)**: 학생 본인, 교사(담당 학급 격리), 관리자
-- **Query Parameters**:
-  - `student_id`: int (선택)
-  - `status`: string (선택, `"PENDING"`, `"APPROVED"`, `"REJECTED"`)
-  - `source`: string (선택, `"STUDENT"`, `"TEACHER"`, `"EXCEL_1365"`, `"EXCEL_NEIS"`)
-  - `page`: int (기본 1), `size`: int (기본 20)
-- **Response Body (`200 OK`)**:
-  ```json
-  {
-    "status": 200,
-    "code": "SUCCESS",
-    "message": "봉사 실적 목록을 성공적으로 조회했습니다.",
-    "data": {
-      "total": 12,
-      "items": [
-        {
-          "record_id": 45,
-          "student_id": 101,
-          "activity_name": "도서관 도서 정리 및 전산화 도우미",
-          "organization": "부산소프트웨어마이스터고",
-          "activity_date": "2026-04-20",
-          "hours": 2.0,
-          "source": "STUDENT",
-          "status": "APPROVED",
-          "is_counted_as_volunteer": true,
-          "is_disciplinary": false
-        }
-      ]
-    },
-    "metadata": {
-      "page": 1,
-      "size": 20,
-      "total_pages": 1
-    },
-    "status_code": 200,
-    "success": true,
-    "error": null
-  }
-  ```
-- **Error Responses**:
-  - `401 UNAUTHORIZED`: 미인증
-  - `403 FORBIDDEN_CLASS_ACCESS`: 타 학급 학생 실적 목록 접근
-  - `503 SERVICE_UNAVAILABLE`: 조회 실패
-
-### [VOL-09] 봉사 실적 단건 상세 조회
-- **Method & Path**: `GET /api/v2/volunteer/records/{record_id}`
-- **인가(RBAC)**: 학생 본인, 담당 교사, 관리자
-- **Path Parameters**:
-  - `record_id`: int (봉사 실적 ID)
-- **Response Body (`200 OK`)**:
-  ```json
-  {
-    "status": 200,
-    "code": "SUCCESS",
-    "message": "봉사 실적 상세 정보를 조회했습니다.",
-    "data": {
-      "record_id": 45,
-      "student_id": 101,
-      "student_name": "홍길동",
-      "activity_name": "도서관 도서 정리 및 전산화 도우미",
-      "organization": "부산소프트웨어마이스터고",
-      "activity_date": "2026-04-20",
-      "is_holiday": false,
-      "is_school_assistant": true,
-      "hours": 2.0,
-      "source": "STUDENT",
-      "status": "APPROVED",
-      "file_path": "volunteer/2026/04/confirm_101.pdf",
-      "is_counted_as_volunteer": true,
-      "is_disciplinary": false,
-      "review_comment": "교내 도서관 사서교사 확인 완료"
-    },
-    "metadata": null,
-    "status_code": 200,
-    "success": true,
-    "error": null
-  }
-  ```
-- **Error Responses**:
-  - `401 UNAUTHORIZED`: 미인증
-  - `403 FORBIDDEN`: IDOR 차단
-  - `404 NOT_FOUND`: 봉사 실적 미존재
-  - `503 SERVICE_UNAVAILABLE`: 서버 장애
-
-### [VOL-10] 봉사 실적 수정
-- **Method & Path**: `PATCH /api/v2/volunteer/records/{record_id}`
-- **인가(RBAC)**: 신청 학생 본인 (승인 전 또는 반려 상태에 한함)
-- **Path Parameters**:
-  - `record_id`: int (실적 ID)
-- **Request Body JSON Schema**:
-  ```json
-  {
-    "type": "object",
-    "properties": {
-      "activity_name": { "type": "string" },
-      "organization": { "type": "string" },
-      "hours": { "type": "number" },
-      "content": { "type": "string" },
-      "file_path": { "type": "string" }
-    }
-  }
-  ```
-- **Request Body Example**:
-  ```json
-  {
-    "activity_name": "교내 정보보안 동아리 전산망 점검 도우미",
-    "hours": 2.0,
-    "content": "확인서 재발급분으로 파일 교체 및 시간 보완"
-  }
-  ```
-- **Response Body (`200 OK`)**:
-  ```json
-  {
-    "status": 200,
-    "code": "SUCCESS",
-    "message": "봉사 실적 신청 내용이 수정되었습니다.",
-    "data": {
-      "record_id": 45,
-      "hours": 2.0,
-      "status": "PENDING",
-      "updated_at": "2026-04-22T14:00:00+09:00"
-    },
-    "metadata": null,
-    "status_code": 200,
-    "success": true,
-    "error": null
-  }
-  ```
-- **Error Responses**:
-  - `400 VALIDATION_ERROR`: 이미 승인된 실적의 수정 시도
-  - `401 UNAUTHORIZED`: 미인증
-  - `403 FORBIDDEN`: 본인 실적 아님
-  - `404 NOT_FOUND`: 실적 부재
-  - `503 SERVICE_UNAVAILABLE`: 수정 실패
-
-### [VOL-11] 봉사 실적 삭제
-- **Method & Path**: `DELETE /api/v2/volunteer/records/{record_id}`
-- **인가(RBAC)**: 학생 본인 (미승인 건에 한함), 관리자
-- **Path Parameters**:
-  - `record_id`: int (실적 ID)
-- **Response Body (`200 OK`)**:
-  ```json
-  {
-    "status": 200,
-    "code": "SUCCESS",
-    "message": "봉사 실적이 삭제되었습니다.",
-    "data": {
-      "record_id": 45,
-      "deleted": true
-    },
-    "metadata": null,
-    "status_code": 200,
-    "success": true,
-    "error": null
-  }
-  ```
-- **Error Responses**:
-  - `400 CONFLICT`: 이미 승인 처리된 실적의 삭제 시도
-  - `401 UNAUTHORIZED`: 토큰 미제출
-  - `403 FORBIDDEN`: 권한 없음
-  - `404 NOT_FOUND`: 실적 부재
-  - `503 SERVICE_UNAVAILABLE`: 서버 장애
 
 ### [VOL-12] 봉사 증빙 확인서 다운로드 티켓 발급
 - **Method & Path**: `POST /api/v2/volunteer/records/{record_id}/download-ticket`

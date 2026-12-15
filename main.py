@@ -90,3 +90,5 @@ app.include_router(auth_router, prefix="/api/v2")
 app.include_router(uploads_router, prefix="/api/v2")
 app.include_router(system_router, prefix="/api/v2")
 app.include_router(routers.volunteer_plans_router, prefix="/api/v2")
+
+app.include_router(routers.volunteer_records_router, prefix="/api/v2")
