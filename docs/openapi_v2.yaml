@@ -4653,6 +4653,24 @@ paths:
           $ref: '#/components/responses/NotFound'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /criteria/grade-thresholds/{area_id}:
+    delete:
+      tags: *id005
+      summary: 관리자 전용 학년별 급간 삭제
+      parameters:
+      - {name: area_id, in: path, required: true, schema: {type: integer}}
+      - {name: year, in: query, required: true, schema: {type: integer}}
+      - {name: grade, in: query, required: true, schema: {type: integer, minimum: 1, maximum: 3}}
+      responses:
+        '200': {description: 삭제 성공}
+        '400': {description: 마감된 학년도 또는 잘못된 요청}
+        '401': {description: 로그인 필요}
+        '403': {description: 관리자 권한 필요}
+        '404': {description: 급간 또는 학년도 없음}
+        '429':
+          $ref: '#/components/responses/RateLimitExceeded'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /criteria/grade-thresholds:
     get:
       tags: *id005
@@ -4669,6 +4687,8 @@ paths:
               schema: *id006
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimitExceeded'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
     put:
@@ -4685,10 +4705,26 @@ paths:
                 year:
                   type: integer
                   example: 2026
+                grade:
+                  type: integer
+                  minimum: 1
+                  maximum: 3
+                  description: 등급별 입력에는 필수
                 thresholds:
                   type: array
+                  minItems: 1
+                  maxItems: 150
+                  description: 한 요청에는 같은 형식만 사용합니다. 등급별 입력은 영역마다 S/A/B 세 건이 필요합니다.
                   items:
-                    $ref: '#/components/schemas/GradeThreshold'
+                    oneOf:
+                    - $ref: '#/components/schemas/GradeThreshold'
+                    - type: object
+                      required: [area_id, grade_level, min_score]
+                      properties:
+                        area_id: {type: integer}
+                        grade_level: {type: string, enum: [S, A, B]}
+                        min_score: {type: number, minimum: 0, maximum: 100}
+                        max_score: {type: number, minimum: 0, maximum: 100}
               required:
               - year
               - thresholds
@@ -4704,6 +4740,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimitExceeded'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
   /volunteer/plans:

@@ -75,6 +75,15 @@ async def health_check() -> dict[str, Any]:
     ).model_dump()
 
 
+def _register_thresholds_router() -> None:
+    from routers.thresholds import router
+
+    app.include_router(router, prefix="/api/v2")
+
+
+_register_thresholds_router()
+
+
 @app.get("/health/ready", tags=["Platform"])
 async def readiness_check(
     conn: Any = Depends(get_db),
