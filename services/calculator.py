@@ -843,7 +843,9 @@ def calculate_student_certification(
         )
 
     total_score_rounded = round_decimal(total_score, 1)
-    meets_area_policy = bool(areas) and achieved_area_count >= min_achieved_area_count
+    # 일부 영역만 조회되거나 같은 영역이 중복돼도 전 영역 달성으로 판정하지 않는다.
+    complete = len(areas) == 5 and len({row["areaId"] for row in area_results}) == 5
+    meets_area_policy = complete and achieved_area_count == 5 and achieved_area_count >= min_achieved_area_count
     meets_total_policy = min_total_score is None or total_score >= min_total_score
     all_areas_achieved = meets_area_policy and meets_total_policy
 
@@ -866,7 +868,7 @@ def calculate_student_certification(
         "activeMerits": round_decimal(active_merits, 1),
         "activeDemerits": round_decimal(active_demerits, 1),
         "netDemerits": round_decimal(net_demerits, 1),
-        "isAllS": is_all_s,
+        "isAllS": complete and is_all_s,
         "canPrintEvaluation": bool(all_areas_achieved),
         "unmetAreas": unmet_areas,
     }
