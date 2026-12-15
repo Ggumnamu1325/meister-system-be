@@ -52,6 +52,15 @@ register_exception_handlers(app)
 logging.getLogger("meister").addFilter(RequestIdLogFilter())
 
 
+def _register_years_router() -> None:
+    from routers.years import router
+
+    app.include_router(router, prefix="/api/v2")
+
+
+_register_years_router()
+
+
 @app.get("/health", tags=["Platform"])
 async def health_check() -> dict[str, Any]:
     """컨테이너 Liveness 헬스체크 엔드포인트."""
