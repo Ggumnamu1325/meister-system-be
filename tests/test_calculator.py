@@ -230,7 +230,7 @@ def test_student_and_cumulative_certification_net_demerits_lowercase_appeal_and_
 )
 def test_missing_or_invalid_thresholds_fail_closed(thresholds) -> None:
     with pytest.raises(AppException) as exc:
-        calculate_area_grade(90, 100, thresholds)
+        calculate_area_grade(90, 100, thresholds, strict_thresholds=True)
     assert exc.value.error_code == ErrorCode.CONFLICT
 
 

@@ -78,7 +78,7 @@ async def evaluate_grade(conn, year, grade, areas, submissions, merits, **kwargs
     if not areas or any(a["area_id"] not in rules for a in areas):
         raise AppException(ErrorCode.CONFLICT, "학년별 급간 설정이 누락되었습니다.")
     return calculate_student_certification(
-        areas, submissions, merits, student_grade=grade, thresholds_by_area=rules, **kwargs
+        areas, submissions, merits, student_grade=grade, thresholds_by_area=rules, strict_thresholds=True, **kwargs
     )
 
 
