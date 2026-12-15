@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from datetime import date, datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field, field_validator
 
-from schemas.common import StrictBaseModel
+from schemas.common import KST, StrictBaseModel
 
 
 class LoginRequest(StrictBaseModel):
@@ -115,6 +116,30 @@ class SystemPurgeRequest(StrictBaseModel):
         default="all", description="파기 대상 범위 (all | soft_deleted | expired_students)"
     )
     dry_run: bool = Field(default=True, description="시뮬레이션 모드 여부 (기본 True — 안전 기본값)")
+
+
+class GraduatePurgeRequest(StrictBaseModel):
+    """[GRAD-02] 보존 기한 만료 졸업생/전출생 PII 전용 파기 요청."""
+
+    dry_run: bool = Field(default=True, description="시뮬레이션 모드 여부 (기본 True — 안전 기본값)")
+    cutoff_date: date | None = Field(
+        default=None,
+        validation_alias=AliasChoices("cutoff_date", "retention_cutoff_date"),
+        description="보관 기한 만료 판정 기준일(YYYY-MM-DD, 미지정 시 서버 현재 날짜, 미래 날짜 불가)",
+    )
+
+    @field_validator("cutoff_date")
+    @classmethod
+    def reject_future_cutoff_date(cls, value: date | None) -> date | None:
+        if value is not None and value > datetime.now(KST).date():
+            raise ValueError("만료 판정 기준일(cutoff_date)은 오늘 이후의 미래 날짜를 지정할 수 없습니다.")
+        return value
+
+
+class AdminResetPasswordRequest(StrictBaseModel):
+    """[AUTH-12] 관리자 비밀번호 강제 초기화 옵션."""
+
+    notify_email: bool = Field(default=True, description="초기화 후 대상 사용자 이메일로 임시 비밀번호 안내 발송 여부")
 
 
 class UploadFileResponse(BaseModel):

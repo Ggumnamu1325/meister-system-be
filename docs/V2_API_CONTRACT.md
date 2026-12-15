@@ -755,6 +755,13 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
 - **인가(RBAC)**: 관리자 전용 (`role == "admin"`)
 - **Path Parameters**:
   - `user_uuid` (string, UUID4): 초기화 대상 사용자 식별자
+- **Request Body Example (선택)**:
+  ```json
+  {
+    "notify_email": true
+  }
+  ```
+  - `notify_email` (boolean, 선택, 기본 `true`): 대상 사용자 이메일이 유효할 때 임시 비밀번호 안내 메일 발송 여부 (발송 실패 시에도 비밀번호 초기화·토큰 폐기는 유지되며 `email_notified: false` 반환)
 - **Response Body (`200 OK`)**:
   ```json
   {
@@ -765,7 +772,8 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
       "user_uuid": "550e8400-e29b-41d4-a716-446655440000",
       "login_id": "student01",
       "temp_password": "Tmp_8f3A!9k2",
-      "must_change_password": true
+      "must_change_password": true,
+      "email_notified": true
     },
     "metadata": null,
     "status_code": 200,
@@ -1533,6 +1541,10 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
 - **Method & Path**: `GET /api/v2/criteria/grade-thresholds`
 - **인가(RBAC)**: 로그인 사용자 전원
 - **Query Parameters**: `year` (int), `grade` (int, 1~3)
+- **등급 판정 및 3년 누적 집계 규칙 (SSOT `services/calculator.py`)**:
+  - **백분율 + 절대점수 AND 규칙**: `s_threshold_pct`/`a_threshold_pct`/`b_threshold_pct`(영역 만점 대비 백분율, 필수)와 선택적 절대점수 하한(`s_min_score`/`a_min_score`/`b_min_score`, NULL이 아닐 때)을 **AND 조건으로 동시 충족**할 때 `S → A → B → 미달성` 순으로 판정합니다.
+  - **기본값 호환성 (`strict_thresholds`)**: `calculate_area_grade` 등은 기본값 `strict_thresholds=False`로 기존 파트(Part D 통계·재계산) 호출에 `90/80/70` 폴백을 유지하며, Part B 엄격 판정(`strict_thresholds=True`)에서는 급간 누락 시 `409 CONFLICT`로 fail-closed 합니다. (두 모드 모두 급간 역전 `0 <= b < a < s <= 100` 위반 시 `409 CONFLICT`)
+  - **3년 누적 집계 정규화**: `calculate_cumulative_certification`은 기준 학년도 영역(`certification_areas`)과 3년 누적 공통 급간(`area_grade_thresholds.grade = 0`)을 우선 적용하며, 학년도별 상이한 `area_id`/`item_id`/`group_id`는 `area_name`/`canonical_item_key`/`item_name`/`group_name` 기준으로 정규화해 합산합니다.
 - **Response Body (`200 OK`)**:
   ```json
   {
@@ -4776,21 +4788,23 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
 - **Request Body Example**:
   ```json
   {
-    "dry_run": false,
+    "dry_run": true,
     "cutoff_date": "2026-11-16"
   }
   ```
+  - `dry_run` (boolean, 선택, 기본 `true`): 시뮬레이션 여부 (안전 기본값)
+  - `cutoff_date` (string, `YYYY-MM-DD`, 선택): 만료 판정 기준일 (`retention_until < cutoff_date`). 하위 호환을 위해 `retention_cutoff_date` 별칭도 수용하며, 오늘 이후의 미래 날짜는 `400 VALIDATION_ERROR`로 차단됩니다. 미지정 시 서버 현재 날짜(`CURDATE()`)를 기준으로 판정합니다.
 - **Response Body (`200 OK`)**:
   ```json
   {
     "status": 200,
     "code": "SUCCESS",
-    "message": "보관 만료된 졸업생 데이터가 영구 정리되었습니다.",
+    "message": "만료 학생 개인정보 파기가 완료되었습니다.",
     "data": {
-      "purged_students_count": 65,
-      "deleted_submissions_count": 420,
-      "deleted_files_count": 380,
-      "freed_bytes": 104857600
+      "dry_run": false,
+      "cutoff_date": "2026-11-16",
+      "expired_students": 65,
+      "deleted_files": 380
     },
     "metadata": null,
     "status_code": 200,
@@ -5528,17 +5542,18 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
   {
     "type": "object",
     "properties": {
-      "target": { "type": "string", "enum": ["users", "submissions", "points", "all"], "default": "all" },
-      "retention_days": { "type": "integer", "default": 30, "description": "유예 보관 일수" }
-    },
-    "required": ["target"]
+      "target": { "type": "string", "enum": ["all", "soft_deleted", "expired_students"], "default": "all" },
+      "retention_days": { "type": "integer", "minimum": 1, "maximum": 3650, "default": 730, "description": "유예 보관 일수 (기본 2년)" },
+      "dry_run": { "type": "boolean", "default": true, "description": "시뮬레이션 모드 여부 (기본 true)" }
+    }
   }
   ```
 - **Request Body Example**:
   ```json
   {
     "target": "all",
-    "retention_days": 30
+    "retention_days": 730,
+    "dry_run": true
   }
   ```
 - **Response Body (`200 OK`)**:
@@ -5546,12 +5561,15 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
   {
     "status": 200,
     "code": "SUCCESS",
-    "message": "소프트 삭제 데이터 영구 정리가 완료되었습니다.",
+    "message": "영구 정리 대상 시뮬레이션 결과를 조회했습니다.",
     "data": {
-      "purged_records_count": 14,
-      "target": "all",
-      "retention_days": 30,
-      "executed_at": "2026-11-16T15:40:00+09:00"
+      "dry_run": true,
+      "expired_students": 2,
+      "deleted_submissions": 10,
+      "deleted_volunteer_plans": 1,
+      "deleted_volunteer_records": 3,
+      "deleted_merits": 4,
+      "deleted_files": 0
     },
     "metadata": null,
     "status_code": 200,
