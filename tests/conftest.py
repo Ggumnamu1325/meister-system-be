@@ -623,6 +623,16 @@ class FakeCursor:
             self._results = [{"uuid": u["uuid"]} for u in db.users if (u.get("email") or "").lower() == em and u["uuid"] != u_uuid][:1]
             return
 
+        if "SELECT UUID FROM STUDENTS WHERE EMAIL = %S AND UUID != %S" in norm_upper:
+            em, u_uuid = params[0], params[1]
+            self._results = [{"uuid": s["uuid"]} for s in db.students if (s.get("email") or "").lower() == em and s["uuid"] != u_uuid][:1]
+            return
+
+        if "SELECT UUID FROM TEACHERS WHERE EMAIL = %S AND UUID != %S" in norm_upper:
+            em, u_uuid = params[0], params[1]
+            self._results = [{"uuid": t["uuid"]} for t in db.teachers if (t.get("email") or "").lower() == em and t["uuid"] != u_uuid][:1]
+            return
+
         if "SELECT UUID FROM USERS WHERE EMAIL = %S AND IS_DELETED = FALSE" in norm_upper:
             em = params[0]
             self._results = [{"uuid": u["uuid"]} for u in db.users if (u.get("email") or "").lower() == em and not u["is_deleted"]][:1]
@@ -977,6 +987,11 @@ class FakeCursor:
             self._results = [{"year": y["year"]} for y in sorted(db.academic_years, key=lambda x: x["year"], reverse=True)]
             return
 
+        if "FROM MERIT_RULES MR JOIN ACADEMIC_YEARS AY" in norm_upper:
+            active_yids = {y["year_id"] for y in db.academic_years if y.get("status") == "ACTIVE"}
+            self._results = [dict(r) for r in db.merit_rules if r["is_active"] and r.get("year_id") in active_yids]
+            return
+
         if "FROM MERIT_RULES WHERE IS_ACTIVE = TRUE" in norm_upper:
             self._results = [dict(r) for r in db.merit_rules if r["is_active"]]
             return
@@ -1084,9 +1099,12 @@ class FakeCursor:
                 kw_f = params[p_idx]
                 p_idx += 2
             if "CREATED_AT >= %S" in norm_upper:
-                start_f = str(params[p_idx])[:10]
+                start_f = str(params[p_idx])[:19].replace("T", " ")
                 p_idx += 1
-            if "CREATED_AT < DATE_ADD(%S, INTERVAL 1 DAY)" in norm_upper:
+            if "CREATED_AT < %S" in norm_upper:
+                end_f = str(params[p_idx])[:19].replace("T", " ")
+                p_idx += 1
+            elif "CREATED_AT < DATE_ADD(%S, INTERVAL 1 DAY)" in norm_upper:
                 end_f = str(params[p_idx])[:10]
                 p_idx += 1
 
@@ -1097,13 +1115,18 @@ class FakeCursor:
                 if role_f and row["actor_role"] != role_f:
                     continue
                 if kw_f:
-                    kw = kw_f.strip("%").lower()
+                    raw_kw = kw_f[1:-1] if kw_f.startswith("%") and kw_f.endswith("%") else kw_f
+                    kw = raw_kw.replace("\\%", "%").replace("\\_", "_").replace("\\\\", "\\").lower()
                     if kw not in str(row.get("actor_id") or "").lower() and kw not in str(row.get("actor_name") or "").lower():
                         continue
-                created_day = str(row["created_at"])[:10]
-                if start_f and created_day < start_f:
+                raw_ts = row["created_at"]
+                if isinstance(raw_ts, datetime):
+                    created_ts = (raw_ts.astimezone(UTC) if raw_ts.tzinfo else raw_ts).strftime("%Y-%m-%d %H:%M:%S")
+                else:
+                    created_ts = str(raw_ts)[:19].replace("T", " ")
+                if start_f and created_ts < start_f:
                     continue
-                if end_f and created_day > end_f:
+                if end_f and created_ts >= end_f:
                     continue
                 filtered.append(dict(row))
 

@@ -569,6 +569,10 @@ components:
         register_token:
           type: string
           example: eyJhbGciOi...
+        admin_registration_code:
+          type: string
+          nullable: true
+          description: 관리자(role=2) 초대 코드 가입 시 2차 인가 코드
       required:
       - invitation_code
       - id
@@ -2974,6 +2978,17 @@ paths:
       summary: 사용자 로그아웃
       description: 현재 사용 중인 Access Token의 JTI를 Redis 블랙리스트에 등록하고 관련 Refresh Token을
         즉시 삭제 폐기합니다.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                refresh_token:
+                  type: string
+                  nullable: true
+                  description: 함께 폐기할 리프레시 토큰 (선택)
       responses:
         '200':
           description: 로그아웃 성공
@@ -3318,6 +3333,23 @@ paths:
               schema: *id004
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /notifications/stream-ticket:
+    post:
+      tags: *id003
+      summary: SSE 스트림 연결용 60초 일회용 티켓 발급
+      description: URL 쿼리 JWT 노출을 차단하기 위해 60초 유효 1회용 스트림 티켓을 발급합니다.
+      responses:
+        '200':
+          description: 티켓 발급 성공
+          content:
+            application/json:
+              schema: *id004
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimitExceeded'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
   /notifications/unread-count:
@@ -6490,17 +6522,11 @@ paths:
       description: 시스템 변경, 증빙 심사, 상벌점 부여/수정, 학적 진급, 봉사시간 승인 이력 등 통합 감사 로그를 다차원 필터링으로
         페이징 조회합니다.
       parameters:
-      - name: log_type
+      - name: action_type
         in: query
         required: false
         schema:
           type: string
-          enum:
-          - SYSTEM
-          - SUBMISSIONS
-          - POINTS
-          - PROMOTION
-          - VOLUNTEER
       - name: actor_role
         in: query
         required: false
@@ -6510,6 +6536,11 @@ paths:
           - student
           - teacher
           - admin
+      - name: keyword
+        in: query
+        required: false
+        schema:
+          type: string
       - name: start_date
         in: query
         required: false
@@ -6522,6 +6553,25 @@ paths:
         schema:
           type: string
           format: date
+      - name: sort_by
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - created_at
+          - log_id
+          - action_type
+          default: created_at
+      - name: sort_direction
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - asc
+          - desc
+          default: desc
       - $ref: '#/components/parameters/PageParam'
       - $ref: '#/components/parameters/SizeParam'
       responses:
@@ -6549,12 +6599,19 @@ paths:
             schema:
               type: object
               properties:
+                max_age_seconds:
+                  type: integer
+                  minimum: 60
+                  maximum: 31536000
+                  default: 3600
                 dry_run:
                   type: boolean
                   default: true
                 grace_period_hours:
                   type: integer
-                  default: 1
+                  nullable: true
+                  minimum: 1
+                  maximum: 8760
       responses:
         '200':
           description: 스토리지 GC 완료
