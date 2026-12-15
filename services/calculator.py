@@ -17,6 +17,7 @@ from collections.abc import Sequence
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
+from core.audit import record_audit_log
 from core.exceptions import AppException, ErrorCode
 
 try:
@@ -1025,6 +1026,9 @@ async def copy_criteria_from_year(
     source_year: int,
     target_year: int,
     actor_uuid: str | None = None,
+    *,
+    actor: Any | None = None,
+    ip_address: str | None = None,
 ) -> dict[str, Any]:
     """
     V2 단일 트랜잭션 기준표 복제 (Bug 7 해결):
@@ -1038,23 +1042,25 @@ async def copy_criteria_from_year(
     await conn.autocommit(False)
     try:
         async with conn.cursor(**cursor_kwargs) as cur:
-            await cur.execute(
-                "SELECT year_id FROM academic_years WHERE year = %s LIMIT 1",
-                (source_year,),
-            )
-            src_row = await cur.fetchone()
-            if not src_row:
-                raise AppException(ErrorCode.NOT_FOUND, f"원본 학년도({source_year})를 찾을 수 없습니다.")
-            src_year_id = int(src_row["year_id"])
-
-            # DATA-01: 동시 복제 레이스 컨디션 방지를 위해 대상 학년도 행을 FOR UPDATE로 잠금
-            await cur.execute(
-                "SELECT year_id FROM academic_years WHERE year = %s LIMIT 1 FOR UPDATE",
-                (target_year,),
-            )
-            tgt_row = await cur.fetchone()
-            if not tgt_row:
-                raise AppException(ErrorCode.NOT_FOUND, f"대상 학년도({target_year})를 찾을 수 없습니다.")
+            # 항상 연도 오름차순으로 잠가 반대 방향 복제의 데드락을 방지한다.
+            locked = {}
+            for year in sorted((source_year, target_year)):
+                if year == source_year:
+                    await cur.execute(
+                        "SELECT year_id, status FROM academic_years WHERE year = %s LIMIT 1 FOR SHARE", (year,)
+                    )
+                else:
+                    await cur.execute(
+                        "SELECT year_id, status FROM academic_years WHERE year = %s LIMIT 1 FOR UPDATE", (year,)
+                    )
+                row = await cur.fetchone()
+                if not row:
+                    raise AppException(ErrorCode.NOT_FOUND, f"학년도({year})를 찾을 수 없습니다.")
+                locked[year] = row
+            src_year_id = int(locked[source_year]["year_id"])
+            tgt_row = locked[target_year]
+            if tgt_row["status"] == "CLOSED":
+                raise AppException(ErrorCode.INACTIVE_YEAR)
             tgt_year_id = int(tgt_row["year_id"])
 
             await cur.execute(
@@ -1320,9 +1326,19 @@ async def copy_criteria_from_year(
                 (src_year_id, tgt_year_id),
             )
 
+        audit_actor = actor if actor is not None else ({"uuid": actor_uuid, "role": "system"} if actor_uuid else None)
+        await record_audit_log(
+            conn, actor=audit_actor, action_type="COPY_CRITERIA", target_type="academic_years",
+            target_id=target_year, ip_address=ip_address,
+            details={"source_year": source_year, "target_year": target_year}, raise_on_error=True,
+        )
         await conn.commit()
-    except Exception:
-        await conn.rollback()
+    except BaseException:
+        try:
+            await conn.rollback()
+        except Exception:  # noqa: BLE001
+            # 어떤 롤백 오류라도 연결 재사용을 막아야 한다. DB는 연결 종료 시 롤백한다.
+            conn.close()
         raise
     finally:
         with contextlib.suppress(Exception):

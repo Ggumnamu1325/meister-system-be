@@ -20,6 +20,10 @@ from core.middleware import RequestIdLogFilter, register_exception_handlers, reg
 from routers import auth_router, system_router, uploads_router
 from schemas.common import SrFormat, now_kst_iso
 
+# isort: split
+# Part B — 평가 기준 복제
+from routers.criteria_copy import router as criteria_copy_router
+
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
@@ -96,6 +100,7 @@ async def readiness_check(
 
 
 app.include_router(auth_router, prefix="/api/v2")
+app.include_router(criteria_copy_router, prefix="/api/v2")
 app.include_router(uploads_router, prefix="/api/v2")
 app.include_router(system_router, prefix="/api/v2")
 app.include_router(routers.volunteer_plans_router, prefix="/api/v2")
