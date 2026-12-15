@@ -606,7 +606,12 @@ def _extract_pass_grades(policy: dict[str, Any] | None) -> tuple[str, ...]:
         except json.JSONDecodeError:
             raw = None
     if isinstance(raw, (list, tuple)) and raw:
-        return tuple(str(g).strip().upper() for g in raw if str(g).strip())
+        declared = tuple(str(g).strip().upper() for g in raw if str(g).strip())
+        minimum = str(policy.get("required_min_area_grade") or "B").strip().upper()
+        allowed = {"S": ("S",), "A": ("S", "A"), "B": ("S", "A", "B")}.get(minimum)
+        if allowed is None or any(g not in ("S", "A", "B") for g in declared):
+            raise AppException(ErrorCode.CONFLICT, "인증 정책의 등급이 올바르지 않습니다.")
+        return tuple(g for g in allowed if g in declared)
     min_grade = str(policy.get("required_min_area_grade") or "B").strip().upper()
     if min_grade == "S":
         return ("S",)
