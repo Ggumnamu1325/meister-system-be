@@ -471,10 +471,17 @@ def calculate_area_grade(
     score: Any,
     max_score: Any,
     thresholds: dict[str, Any] | None = None,
+    *,
+    strict_thresholds: bool = False,
 ) -> str:
     """
-    `area_grade_thresholds` 기반 동적 S/A/B 등급 판정 (미지정 시 90/80/70 기본값 폴백).
-    선택적 `s_min_score`/`a_min_score`/`b_min_score`가 존재하면 비율과 절대점수를 동시 검증합니다.
+    `area_grade_thresholds` 기반 동적 S/A/B 등급 판정.
+
+    - 판정 규칙: 백분율(`pct = (score / max_score) * 100 >= *_threshold_pct`, 필수)과
+      선택적 절대점수 하한(`*_min_score`가 NULL이 아니면 `score >= *_min_score`)을
+      **AND 조건으로 동시 충족**할 때 해당 등급을 부여하며 `S -> A -> B -> 미달성` 순으로 판정합니다.
+    - 호환성: `strict_thresholds=False`(기본값, Part D/기존 호출부 호환)에서는 미지정 급간에
+      `90/80/70` 기본값을 폴백하고, `strict_thresholds=True`에서는 누락 시 `409 CONFLICT`로 fail-closed 합니다.
     """
     score_d = to_decimal(score)
     max_d = to_decimal(max_score)
@@ -484,9 +491,17 @@ def calculate_area_grade(
     pct = (score_d / max_d) * _HUNDRED
 
     t = thresholds or {}
-    s_pct = to_decimal(t.get("s_threshold_pct"), "90")
-    a_pct = to_decimal(t.get("a_threshold_pct"), "80")
-    b_pct = to_decimal(t.get("b_threshold_pct"), "70")
+    if strict_thresholds and any(t.get(k) is None for k in ("s_threshold_pct", "a_threshold_pct", "b_threshold_pct")):
+        raise AppException(ErrorCode.CONFLICT, "영역별 등급 급간 설정이 누락되었습니다.")
+
+    try:
+        s_pct = Decimal(str(t["s_threshold_pct"])) if t.get("s_threshold_pct") is not None else Decimal(90)
+        a_pct = Decimal(str(t["a_threshold_pct"])) if t.get("a_threshold_pct") is not None else Decimal(80)
+        b_pct = Decimal(str(t["b_threshold_pct"])) if t.get("b_threshold_pct") is not None else Decimal(70)
+        if not all(x.is_finite() for x in (s_pct, a_pct, b_pct)) or not (_ZERO <= b_pct < a_pct < s_pct <= _HUNDRED):
+            raise ValueError
+    except (InvalidOperation, ValueError, TypeError) as exc:
+        raise AppException(ErrorCode.CONFLICT, "영역별 등급 급간 설정이 올바르지 않습니다.") from exc
 
     s_min = to_decimal(t["s_min_score"]) if t.get("s_min_score") is not None else None
     a_min = to_decimal(t["a_min_score"]) if t.get("a_min_score") is not None else None
@@ -609,25 +624,51 @@ def calculate_student_certification(
     item_groups: dict[int, dict[str, Any]] | None = None,
     student_grade: int | None = None,
     is_cumulative: bool = False,
+    strict_thresholds: bool = False,
 ) -> dict[str, Any]:
     """
     학생 인증 영역, 제출물, 상벌점, 동적 급간, 정책을 단일 진실 공급원(SSOT)으로 집계합니다.
+    `is_cumulative=True`일 때는 학년도별로 다른 `area_id`/`item_id`/`group_id`를
+    기준 학년도의 영역명(`area_name`), 그룹명(`group_name`), 항목 키(`canonical_item_key`/`item_name`)로 정규화합니다.
     """
-    area_item_scores: dict[int, dict[int, list[tuple[Any, Decimal]]]] = {}
-    area_item_meta: dict[int, dict[str, Any]] = {}
+    valid_area_ids = {int(a["area_id"]) for a in areas if a.get("area_id") is not None}
+    area_id_by_name = {
+        str(a["name"]).strip(): int(a["area_id"])
+        for a in areas
+        if a.get("area_id") is not None and a.get("name")
+    }
+    group_id_by_name = {
+        str(g["name"]).strip(): int(gid)
+        for gid, g in (item_groups or {}).items()
+        if g and g.get("name")
+    }
+
+    area_item_scores: dict[int, dict[Any, list[tuple[Any, Decimal]]]] = {}
+    area_item_meta: dict[Any, dict[str, Any]] = {}
     area_pending_counts: dict[int, int] = {}
     total_pending_count = 0
 
     for sub in submissions:
         if sub.get("is_deleted"):
             continue
-        aid = sub.get("area_id")
+        raw_aid = sub.get("area_id")
+        aid = int(raw_aid) if raw_aid is not None else None
+        if is_cumulative and (aid is None or aid not in valid_area_ids):
+            area_name_key = str(sub.get("area_name") or "").strip()
+            if area_name_key in area_id_by_name:
+                aid = area_id_by_name[area_name_key]
+
         iid = sub.get("item_id")
         st_code = int(sub.get("status_code") or 1)
         g_score = to_decimal(sub.get("granted_score"), "0")
         sc_type = sub.get("scoring_type", 1)
         item_max = sub.get("item_max_score")
         group_id = sub.get("group_id")
+        if is_cumulative and (group_id is None or (item_groups is not None and group_id not in item_groups)):
+            group_name_key = str(sub.get("group_name") or "").strip()
+            if group_name_key in group_id_by_name:
+                group_id = group_id_by_name[group_name_key]
+
         target_grade = sub.get("target_grade")
         max_count_per_year = sub.get("max_count_per_year")
         max_score_per_grade = sub.get("max_score_per_grade")
@@ -639,23 +680,48 @@ def calculate_student_certification(
         if student_grade is not None and target_grade is not None and int(target_grade) != int(student_grade):
             continue
 
-        if iid:
-            area_item_meta[iid] = {
-                "scoring_type": sc_type,
-                "item_max_score": item_max,
-                "rule_config": sub.get("rule_config"),
-                "group_id": group_id,
-                "max_count_per_year": max_count_per_year,
-                "max_score_per_grade": max_score_per_grade,
-            }
+        canonical_key = str(sub.get("canonical_item_key") or "").strip()
+        item_name_key = str(sub.get("item_name") or "").strip()
+        if is_cumulative:
+            if canonical_key:
+                item_key: Any = f"key:{canonical_key}"
+            elif item_name_key and aid is not None:
+                item_key = f"name:{aid}:{item_name_key}"
+            else:
+                item_key = iid
+        else:
+            item_key = iid
+
+        if item_key:
+            prev_meta = area_item_meta.get(item_key)
+            if prev_meta is None:
+                area_item_meta[item_key] = {
+                    "scoring_type": sc_type,
+                    "item_max_score": item_max,
+                    "rule_config": sub.get("rule_config"),
+                    "group_id": group_id,
+                    "max_count_per_year": max_count_per_year,
+                    "max_score_per_grade": max_score_per_grade,
+                }
+            else:
+                if prev_meta.get("item_max_score") is None and item_max is not None:
+                    prev_meta["item_max_score"] = item_max
+                if prev_meta.get("rule_config") is None and sub.get("rule_config") is not None:
+                    prev_meta["rule_config"] = sub.get("rule_config")
+                if prev_meta.get("group_id") is None and group_id is not None:
+                    prev_meta["group_id"] = group_id
+                if prev_meta.get("max_count_per_year") is None and max_count_per_year is not None:
+                    prev_meta["max_count_per_year"] = max_count_per_year
+                if prev_meta.get("max_score_per_grade") is None and max_score_per_grade is not None:
+                    prev_meta["max_score_per_grade"] = max_score_per_grade
 
         # DATA-01: status_code=6 (이의신청 검토중)도 pendingCount에 포함
         if st_code in (1, 2, 6):
             total_pending_count += 1
             if aid:
                 area_pending_counts[aid] = area_pending_counts.get(aid, 0) + 1
-        elif st_code in (3, 7, 8) and aid and iid:
-            area_item_scores.setdefault(aid, {}).setdefault(iid, []).append((bucket_key, g_score))
+        elif st_code in (3, 7, 8) and aid and item_key:
+            area_item_scores.setdefault(aid, {}).setdefault(item_key, []).append((bucket_key, g_score))
 
     area_merit_points: dict[str, Decimal] = {}
     total_merit_score = _ZERO
@@ -809,7 +875,9 @@ def calculate_student_certification(
         final_score = float(final_score_d)
 
         threshold_row = (thresholds_by_area or {}).get(aid) or area.get("thresholds")
-        grade_str = calculate_area_grade(final_score_d, amax, thresholds=threshold_row)
+        grade_str = calculate_area_grade(
+            final_score_d, amax, thresholds=threshold_row, strict_thresholds=strict_thresholds
+        )
         pending_cnt = area_pending_counts.get(aid, 0)
         status_str = calculate_area_status(grade_str, pending_cnt, pass_grades=pass_grades)
 
@@ -872,28 +940,56 @@ def calculate_student_certification(
     }
 
 
+def _normalize_cumulative_thresholds(
+    thresholds_by_area: dict[Any, dict[str, Any]] | None,
+) -> dict[int, dict[str, Any]] | None:
+    """3년 누적 판정 시 기준 학년도 공통 급간(`grade=0`)을 우선 적용하도록 매핑을 정규화합니다."""
+    if not thresholds_by_area:
+        return thresholds_by_area  # type: ignore[return-value]
+    normalized: dict[int, dict[str, Any]] = {}
+    grade_rank: dict[int, int] = {}
+    for key, row in thresholds_by_area.items():
+        if isinstance(key, tuple) and len(key) == 2:
+            aid = int(key[0])
+            grd = int(key[1])
+        else:
+            aid = int(key)
+            grd = int(row.get("grade")) if isinstance(row, dict) and row.get("grade") is not None else 0
+        rank = 0 if grd == 0 else grd
+        if aid not in normalized or rank < grade_rank[aid]:
+            normalized[aid] = row
+            grade_rank[aid] = rank
+    return normalized
+
+
 def calculate_cumulative_certification(
     areas: list[dict[str, Any]],
     submissions: list[dict[str, Any]],
     merits: list[dict[str, Any]],
     volunteer_records: list[dict[str, Any]] | None = None,
     *,
-    thresholds_by_area: dict[int, dict[str, Any]] | None = None,
+    thresholds_by_area: dict[Any, dict[str, Any]] | None = None,
     policy: dict[str, Any] | None = None,
     item_groups: dict[int, dict[str, Any]] | None = None,
     required_volunteer_hours: Any = "85.0",
+    strict_thresholds: bool = False,
 ) -> dict[str, Any]:
     """
     3년 누적 졸업 인증 판정 (5대 영역 기준 + 3년 누적 봉사 85시간 + 순벌점 기준).
+
+    - 기준 학년도 `certification_areas` + `area_grade_thresholds.grade = 0` 공통 급간을 우선 적용합니다.
+    - 학년도별 상이한 `area_id`/`item_id`/`group_id`는 `area_name`/`canonical_item_key`/`item_name`/`group_name`으로 정규화해 합산합니다.
     """
+    normalized_thresholds = _normalize_cumulative_thresholds(thresholds_by_area)
     cert_result = calculate_student_certification(
         areas=areas,
         submissions=submissions,
         merits=merits,
-        thresholds_by_area=thresholds_by_area,
+        thresholds_by_area=normalized_thresholds,
         policy=policy,
         item_groups=item_groups,
         is_cumulative=True,
+        strict_thresholds=strict_thresholds,
     )
 
     cumulative_hours = _ZERO
