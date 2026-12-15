@@ -108,6 +108,30 @@ async def close_pools() -> None:
     await close_redis_pool()
 
 
+def safe_close_connection(conn: Any) -> None:
+    """롤백 또는 autocommit 복구 실패로 손상된 DB 커넥션을 풀에 반환하지 않고 즉시 폐기합니다."""
+    close = getattr(conn, "close", None)
+    if callable(close):
+        with contextlib.suppress(Exception):
+            close()
+
+
+async def rollback_or_close(conn: Any) -> None:
+    """트랜잭션 롤백을 시도하고, 롤백 실패 시 손상 커넥션을 폐기합니다."""
+    try:
+        await conn.rollback()
+    except Exception:  # noqa: BLE001
+        safe_close_connection(conn)
+
+
+async def restore_autocommit_or_close(conn: Any) -> None:
+    """autocommit(True) 복구를 시도하고, 실패 시 손상 커넥션을 폐기합니다."""
+    try:
+        await conn.autocommit(True)
+    except Exception:  # noqa: BLE001
+        safe_close_connection(conn)
+
+
 async def get_db() -> AsyncGenerator[Any, None]:
     """요청 단위 MySQL 커넥션 의존성 (종료 시 미완료 트랜잭션 롤백 및 autocommit 복구)."""
     if pool is None:
@@ -124,10 +148,11 @@ async def get_db() -> AsyncGenerator[Any, None]:
             get_ac = getattr(conn, "get_autocommit", None)
             needs_reset = (not callable(get_ac)) or (not bool(get_ac()))
             if needs_reset:
-                with contextlib.suppress(Exception):
+                try:
                     await conn.rollback()
-                with contextlib.suppress(Exception):
                     await conn.autocommit(True)
+                except Exception:  # noqa: BLE001
+                    safe_close_connection(conn)
 
 
 async def get_redis() -> AsyncGenerator[StrictRedisWrapper, None]:

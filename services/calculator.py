@@ -10,7 +10,6 @@ services/calculator.py - Meister V2 배점 엔진, 동적 급간, SSOT 집계 �
 
 from __future__ import annotations
 
-import contextlib
 import json
 import re
 from collections.abc import Sequence
@@ -18,6 +17,7 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
 from core.audit import record_audit_log
+from core.database import safe_close_connection
 from core.exceptions import AppException, ErrorCode
 
 try:
@@ -1339,11 +1339,13 @@ async def copy_criteria_from_year(
             await conn.rollback()
         except Exception:  # noqa: BLE001
             # 어떤 롤백 오류라도 연결 재사용을 막아야 한다. DB는 연결 종료 시 롤백한다.
-            conn.close()
+            safe_close_connection(conn)
         raise
     finally:
-        with contextlib.suppress(Exception):
+        try:
             await conn.autocommit(True)
+        except Exception:  # noqa: BLE001
+            safe_close_connection(conn)
 
     return {
         "source_year": source_year,

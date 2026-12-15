@@ -319,9 +319,19 @@ async def authenticate_bearer_token(
     return actor
 
 
+async def _require_access_credentials(
+    credentials: HTTPAuthorizationCredentials | None = Depends(http_bearer),
+) -> HTTPAuthorizationCredentials:
+    """DB/Redis 커넥션 획득 전 Bearer 헤더 존재 여부와 Access JWT 서명·만료를 선검증합니다."""
+    if not credentials or not credentials.credentials:
+        raise AppException(ErrorCode.UNAUTHORIZED, "인증 토큰이 누락되었거나 Bearer 형식이 아닙니다.")
+    decode_token(credentials.credentials, TokenPurpose.ACCESS)
+    return credentials
+
+
 async def get_current_user(
     request: Request,
-    credentials: HTTPAuthorizationCredentials | None = Depends(http_bearer),
+    credentials: HTTPAuthorizationCredentials | None = Depends(_require_access_credentials),
     conn: Any = Depends(get_db),
     redis: StrictRedisWrapper = Depends(get_redis),
 ) -> Actor:
@@ -339,7 +349,7 @@ async def get_current_user(
 
 async def get_current_user_allow_must_change(
     request: Request,
-    credentials: HTTPAuthorizationCredentials | None = Depends(http_bearer),
+    credentials: HTTPAuthorizationCredentials | None = Depends(_require_access_credentials),
     conn: Any = Depends(get_db),
     redis: StrictRedisWrapper = Depends(get_redis),
 ) -> Actor:

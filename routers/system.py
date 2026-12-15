@@ -5,12 +5,14 @@ routers/system.py - Part A 관리자 운영, 코드북, 감사 로그, 스토리
 
 from __future__ import annotations
 
-import contextlib
 import html
+import json
 import logging
 import secrets
 import string
 import time
+from datetime import UTC, date, datetime, timedelta
+from datetime import time as dt_time
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, Query, Request
@@ -23,14 +25,14 @@ except (ImportError, ModuleNotFoundError):  # pragma: no cover
 from core.audit import AuditAction, record_audit_log
 from core.authorization import Actor, get_current_user, require_roles
 from core.circuit_breaker import StrictRedisWrapper
-from core.database import get_db, get_redis
+from core.database import get_db, get_redis, restore_autocommit_or_close, rollback_or_close
 from core.email import send_email, validate_email_format
 from core.exceptions import AppException, ErrorCode, RedisUnavailableError
 from core.pagination import build_page_metadata
 from core.security import check_rate_limit, get_client_ip, hash_password, revoke_all_user_tokens
 from core.storage import delete_upload_files_safely, find_and_clean_orphan_files
 from schemas.auth import AdminResetPasswordRequest, GraduatePurgeRequest, StorageGcRequest, SystemPurgeRequest
-from schemas.common import SrFormat
+from schemas.common import KST, SrFormat
 
 system_router = APIRouter(tags=["Part A - Platform & Auth"])
 logger = logging.getLogger("meister.system")
@@ -119,12 +121,11 @@ async def admin_reset_password(
         )
         await revoke_all_user_tokens(redis, user_uuid)
         await conn.commit()
-    except Exception:
-        await conn.rollback()
+    except BaseException:
+        await rollback_or_close(conn)
         raise
     finally:
-        with contextlib.suppress(Exception):
-            await conn.autocommit(True)
+        await restore_autocommit_or_close(conn)
 
     try:
         await redis.delete(f"login_lockout:{user_uuid}", f"login_fail:{user_uuid}")
@@ -174,21 +175,54 @@ async def admin_reset_password(
     ).model_dump()
 
 
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _kst_day_bounds_utc(day: date) -> tuple[str, str]:
+    start_kst = datetime.combine(day, dt_time.min, tzinfo=KST)
+    end_kst = start_kst + timedelta(days=1)
+    return (
+        start_kst.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S"),
+        end_kst.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S"),
+    )
+
+
+def _normalize_audit_row(row: dict[str, Any]) -> dict[str, Any]:
+    normalized = dict(row)
+    raw_details = normalized.get("details")
+    if isinstance(raw_details, str):
+        try:
+            normalized["details"] = json.loads(raw_details)
+        except ValueError:
+            pass
+    created_at = normalized.get("created_at")
+    if isinstance(created_at, datetime):
+        aware = created_at.replace(tzinfo=UTC) if created_at.tzinfo is None else created_at
+        normalized["created_at"] = aware.astimezone(KST).isoformat()
+    return normalized
+
+
 @system_router.get("/admin/audit-logs")
 async def list_audit_logs(
     action_type: str | None = Query(default=None, description="행위 구분 필터"),
     actor_role: str | None = Query(default=None, description="행위자 역할 (student|teacher|admin)"),
     keyword: str | None = Query(default=None, description="행위자 ID/이름 검색어"),
-    start_date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$", description="시작일"),
-    end_date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$", description="종료일"),
+    start_date: date | None = Query(default=None, description="시작일 (KST YYYY-MM-DD)"),
+    end_date: date | None = Query(default=None, description="종료일 (KST YYYY-MM-DD)"),
     sort_by: str = Query(default="created_at", description="정렬 필드"),
     sort_direction: str = Query(default="desc", description="정렬 방향 (asc|desc)"),
     page: int = Query(default=1, ge=1, le=10000, description="페이지 번호 (1~10000)"),
     size: int = Query(default=20, ge=1, le=100, description="페이지 크기"),
     _actor: Actor = Depends(require_roles("admin")),
     conn: Any = Depends(get_db),
+    redis: StrictRedisWrapper = Depends(get_redis),
 ) -> dict[str, Any]:
-    """[AUDIT-01] 통합 감사 로그 목록 페이징 조회 (관리자 전용, SARGable 범위 조건)."""
+    """[AUDIT-01] 통합 감사 로그 목록 페이징 조회 (관리자 전용, SARGable KST->UTC 범위 조건)."""
+    await check_rate_limit(redis, f"rl:admin_audit:{_actor.uuid}", limit=60, window_seconds=60)
+    if start_date is not None and end_date is not None and start_date > end_date:
+        raise AppException(ErrorCode.VALIDATION_ERROR, "시작일은 종료일보다 늦을 수 없습니다.")
+
     sort_key = sort_by.strip()
     sort_dir = sort_direction.strip().lower()
     order_sql = _AUDIT_SORT_MAP.get((sort_key, sort_dir))
@@ -205,15 +239,17 @@ async def list_audit_logs(
         clauses.append("actor_role = %s")
         params.append(actor_role.strip().lower())
     if keyword and keyword.strip():
-        kw_pattern = f"%{keyword.strip()}%"
-        clauses.append("(actor_id LIKE %s OR actor_name LIKE %s)")
+        kw_pattern = f"%{_escape_like(keyword.strip())}%"
+        clauses.append("(actor_id LIKE %s ESCAPE '\\\\' OR actor_name LIKE %s ESCAPE '\\\\')")
         params.extend([kw_pattern, kw_pattern])
-    if start_date and start_date.strip():
+    if start_date is not None:
+        start_utc, _ = _kst_day_bounds_utc(start_date)
         clauses.append("created_at >= %s")
-        params.append(f"{start_date.strip()} 00:00:00")
-    if end_date and end_date.strip():
-        clauses.append("created_at < DATE_ADD(%s, INTERVAL 1 DAY)")
-        params.append(f"{end_date.strip()} 00:00:00")
+        params.append(start_utc)
+    if end_date is not None:
+        _, end_utc = _kst_day_bounds_utc(end_date)
+        clauses.append("created_at < %s")
+        params.append(end_utc)
 
     where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     offset = (page - 1) * size
@@ -238,7 +274,7 @@ async def list_audit_logs(
             """,
             (*params, size, offset),
         )
-        rows = list(await cur.fetchall() or [])
+        rows = [_normalize_audit_row(r) for r in (await cur.fetchall() or [])]
 
     return SrFormat.ok(
         data=rows,
@@ -251,18 +287,21 @@ async def list_audit_logs(
 async def get_codebook(
     _actor: Actor = Depends(get_current_user),
     conn: Any = Depends(get_db),
+    redis: StrictRedisWrapper = Depends(get_redis),
 ) -> dict[str, Any]:
-    """[SYS-02] 프론트엔드 드롭다운용 전역 코드북 조회 (부서/교과 폐지 반영)."""
+    """[SYS-02] 프론트엔드 드롭다운용 전역 코드북 조회 (활성 학년도 상벌점 기준)."""
+    await check_rate_limit(redis, f"rl:codebook:{_actor.uuid}", limit=120, window_seconds=60)
     async with conn.cursor(**_cursor_kwargs()) as cur:
         await cur.execute("SELECT year FROM academic_years ORDER BY year DESC")
         year_rows = await cur.fetchall() or []
 
         await cur.execute(
             """
-            SELECT rule_code, title, type, default_points
-            FROM merit_rules
-            WHERE is_active = TRUE
-            ORDER BY display_order ASC, rule_id ASC
+            SELECT mr.rule_code, mr.title, mr.type, mr.default_points
+            FROM merit_rules mr
+            JOIN academic_years ay ON mr.year_id = ay.year_id
+            WHERE mr.is_active = TRUE AND ay.status = 'ACTIVE'
+            ORDER BY mr.display_order ASC, mr.rule_id ASC
             """
         )
         rule_rows = await cur.fetchall() or []
@@ -300,8 +339,10 @@ async def run_storage_gc(
     request: Request,
     actor: Actor = Depends(require_roles("admin")),
     conn: Any = Depends(get_db),
+    redis: StrictRedisWrapper = Depends(get_redis),
 ) -> dict[str, Any]:
     """[STOR-GC] DB 미참조 1시간 경과 스토리지 고아 파일 정리 (관리자 전용)."""
+    await check_rate_limit(redis, f"rl:storage_gc:{actor.uuid}", limit=10, window_seconds=60)
     effective_age = (
         req.grace_period_hours * 3600
         if req.grace_period_hours is not None
@@ -410,6 +451,8 @@ async def purge_soft_deleted_records(
     redis: StrictRedisWrapper = Depends(get_redis),
 ) -> dict[str, Any]:
     """[SYS-PURGE] 보관 기한 만료 소프트 삭제 레코드 및 만료 학생 PII 영구 파기 (관리자 전용)."""
+    await check_rate_limit(redis, f"rl:system_purge:{actor.uuid}", limit=10, window_seconds=60)
+    today_kst = datetime.now(KST).date().isoformat()
     results: dict[str, int] = {
         "expired_students": 0,
         "deleted_submissions": 0,
@@ -428,7 +471,8 @@ async def purge_soft_deleted_records(
         async with conn.cursor(**_cursor_kwargs()) as cur:
             if include_expired:
                 await cur.execute(
-                    "SELECT student_id, uuid FROM students WHERE retention_until IS NOT NULL AND retention_until < CURDATE()"
+                    "SELECT student_id, uuid FROM students WHERE retention_until IS NOT NULL AND retention_until < %s",
+                    (today_kst,),
                 )
                 results["expired_students"] = len(list(await cur.fetchall() or []))
 
@@ -538,7 +582,8 @@ async def purge_soft_deleted_records(
                 if include_expired:
                     # TOCTOU 방지: 트랜잭션 내부에서 FOR UPDATE로 만료 학생 재조회
                     await cur.execute(
-                        "SELECT student_id, uuid FROM students WHERE retention_until IS NOT NULL AND retention_until < CURDATE() FOR UPDATE"
+                        "SELECT student_id, uuid FROM students WHERE retention_until IS NOT NULL AND retention_until < %s FOR UPDATE",
+                        (today_kst,),
                     )
                     expired_students_rows = list(await cur.fetchall() or [])
                     results["expired_students"] = len(expired_students_rows)
@@ -567,12 +612,11 @@ async def purge_soft_deleted_records(
                 },
             )
             await conn.commit()
-        except Exception:
-            await conn.rollback()
+        except BaseException:
+            await rollback_or_close(conn)
             raise
         finally:
-            with contextlib.suppress(Exception):
-                await conn.autocommit(True)
+            await restore_autocommit_or_close(conn)
 
         for suuid in purged_uuids:
             await revoke_all_user_tokens(redis, suuid)
@@ -594,23 +638,20 @@ async def purge_expired_graduates(
     redis: StrictRedisWrapper = Depends(get_redis),
 ) -> dict[str, Any]:
     """[DATA-03] 보존 기한 만료 졸업생/전출생 PII 전용 파기 엔드포인트 (개인정보보호법 제21조)."""
+    await check_rate_limit(redis, f"rl:graduates_purge:{actor.uuid}", limit=10, window_seconds=60)
     files_to_unlink: list[str] = []
     purged_uuids: list[str] = []
     purged_count = 0
     deleted_files = 0
     cutoff_str = req.cutoff_date.isoformat() if req.cutoff_date is not None else None
+    effective_cutoff = cutoff_str if cutoff_str is not None else datetime.now(KST).date().isoformat()
 
     if req.dry_run:
         async with conn.cursor(**_cursor_kwargs()) as cur:
-            if cutoff_str is not None:
-                await cur.execute(
-                    "SELECT student_id, uuid FROM students WHERE retention_until IS NOT NULL AND retention_until < %s",
-                    (cutoff_str,),
-                )
-            else:
-                await cur.execute(
-                    "SELECT student_id, uuid FROM students WHERE retention_until IS NOT NULL AND retention_until < CURDATE()"
-                )
+            await cur.execute(
+                "SELECT student_id, uuid FROM students WHERE retention_until IS NOT NULL AND retention_until < %s",
+                (effective_cutoff,),
+            )
             purged_count = len(list(await cur.fetchall() or []))
         await record_audit_log(
             conn,
@@ -625,15 +666,10 @@ async def purge_expired_graduates(
         await conn.autocommit(False)
         try:
             async with conn.cursor(**_cursor_kwargs()) as cur:
-                if cutoff_str is not None:
-                    await cur.execute(
-                        "SELECT student_id, uuid FROM students WHERE retention_until IS NOT NULL AND retention_until < %s FOR UPDATE",
-                        (cutoff_str,),
-                    )
-                else:
-                    await cur.execute(
-                        "SELECT student_id, uuid FROM students WHERE retention_until IS NOT NULL AND retention_until < CURDATE() FOR UPDATE"
-                    )
+                await cur.execute(
+                    "SELECT student_id, uuid FROM students WHERE retention_until IS NOT NULL AND retention_until < %s FOR UPDATE",
+                    (effective_cutoff,),
+                )
                 expired_rows = list(await cur.fetchall() or [])
                 purged_count = len(expired_rows)
                 for stu in expired_rows:
@@ -658,12 +694,11 @@ async def purge_expired_graduates(
                 },
             )
             await conn.commit()
-        except Exception:
-            await conn.rollback()
+        except BaseException:
+            await rollback_or_close(conn)
             raise
         finally:
-            with contextlib.suppress(Exception):
-                await conn.autocommit(True)
+            await restore_autocommit_or_close(conn)
 
         for suuid in purged_uuids:
             await revoke_all_user_tokens(redis, suuid)
@@ -700,8 +735,10 @@ async def issue_sse_stream_ticket(
 async def get_unread_notification_count(
     actor: Actor = Depends(get_current_user),
     conn: Any = Depends(get_db),
+    redis: StrictRedisWrapper = Depends(get_redis),
 ) -> dict[str, Any]:
     """[NOTIF-COUNT] 현재 사용자의 읽지 않은 알림 개수를 조회합니다."""
+    await check_rate_limit(redis, f"rl:notif_unread:{actor.uuid}", limit=120, window_seconds=60)
     async with conn.cursor(**_cursor_kwargs()) as cur:
         await cur.execute(
             "SELECT COUNT(*) AS cnt FROM notifications WHERE recipient_uuid = %s AND is_read = FALSE",
