@@ -526,6 +526,7 @@ class InMemoryDBState:
                 "volunteer_plans": self.volunteer_plans,
                 "volunteer_records": self.volunteer_records,
                 "merits": self.merits,
+                "notifications": self.notifications,
             }
         )
 
