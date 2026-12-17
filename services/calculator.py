@@ -758,11 +758,10 @@ def calculate_student_certification(
     min_total_score = (
         to_decimal(policy["min_total_score"]) if policy and policy.get("min_total_score") is not None else None
     )
-    min_achieved_area_count = (
-        int(policy["min_achieved_area_count"])
-        if policy and policy.get("min_achieved_area_count") is not None
-        else len(areas)
-    )
+    configured_count = policy.get("min_achieved_area_count") if policy else None
+    if configured_count is not None and (isinstance(configured_count, bool) or configured_count != 5):
+        raise AppException(ErrorCode.CONFLICT, "인증 정책은 전 영역 달성 기준(NULL 또는 5)만 허용합니다.")
+    min_achieved_area_count = 5
 
     area_results: list[dict[str, Any]] = []
     total_score = _ZERO
