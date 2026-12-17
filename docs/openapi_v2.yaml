@@ -4374,7 +4374,7 @@ paths:
     post:
       tags: *id005
       summary: 신규 학년도 등록
-      description: 관리자가 새 학년도를 시스템에 등록합니다.
+      description: 관리자가 새 학년도를 등록합니다. CLOSED는 보관용으로 생성할 수 있고 재개방은 지원하지 않습니다. 운영 준비에는 GRACE_PERIOD를 사용합니다.
       requestBody:
         required: true
         content:
