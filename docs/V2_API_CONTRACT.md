@@ -1203,7 +1203,7 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
   {
     "type": "object",
     "properties": {
-      "status": { "type": "string", "enum": ["PREPARING", "ACTIVE", "GRACE_PERIOD", "CLOSED"], "description": "학년도 운영 상태" },
+      "status": { "type": "string", "enum": ["ACTIVE", "GRACE_PERIOD", "CLOSED"], "description": "학년도 운영 상태" },
       "is_activated": { "type": "boolean", "description": "당해 활성 연도 여부" }
     },
     "required": ["status"]
