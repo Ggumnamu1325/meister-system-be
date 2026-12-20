@@ -23,6 +23,7 @@ from schemas.common import SrFormat, now_kst_iso
 # isort: split
 # Part B — 평가 기준 복제
 from routers.criteria_copy import router as criteria_copy_router
+from routers.submission_tickets import router as submission_tickets_router
 
 
 @asynccontextmanager
@@ -110,6 +111,7 @@ async def readiness_check(
 
 app.include_router(auth_router, prefix="/api/v2")
 app.include_router(criteria_copy_router, prefix="/api/v2")
+app.include_router(submission_tickets_router, prefix="/api/v2")
 app.include_router(uploads_router, prefix="/api/v2")
 app.include_router(system_router, prefix="/api/v2")
 app.include_router(routers.volunteer_plans_router, prefix="/api/v2")
