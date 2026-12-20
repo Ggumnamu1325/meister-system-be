@@ -21,7 +21,7 @@ async def fetch_rule(conn, rule_id):
     async with conn.cursor(cursor=DictCursor) as cur:
         await cur.execute(
             """SELECT r.rule_id AS id,ay.year,r.rule_code AS code,r.title AS name,
-          r.type,r.default_points AS points,r.description,r.is_active FROM merit_rules r
+          r.type,r.default_points AS points,r.description,r.related_area,r.is_active FROM merit_rules r
           JOIN academic_years ay ON ay.year_id=r.year_id WHERE r.rule_id=%s FOR UPDATE""",
             (rule_id,),
         )
@@ -37,7 +37,7 @@ async def list_rules(conn, actor, *, year=None, kind=None, is_active=True, reque
         async with conn.cursor(cursor=DictCursor) as cur:
             await cur.execute(
                 """SELECT rule_id AS id,%s AS year,rule_code AS code,title AS name,type,
-                default_points AS points,description,is_active FROM merit_rules WHERE year_id=%s
+                default_points AS points,description,related_area,is_active FROM merit_rules WHERE year_id=%s
                 AND (%s IS NULL OR type=%s) AND is_active=%s ORDER BY display_order,rule_id LIMIT 1000""",
                 (ay["year"], ay["year_id"], kind, kind, is_active),
             )
@@ -76,8 +76,8 @@ async def mutate_rule(conn, actor, *, payload=None, rule_id=None, delete=False, 
                 if rule_id is None:
                     await cur.execute(
                         """INSERT INTO merit_rules
-                        (year_id,rule_code,type,category,title,default_points,description,is_active)
-                        VALUES (%s,%s,%s,'생활규정',%s,%s,%s,%s)""",
+                        (year_id,rule_code,type,category,title,default_points,description,related_area,is_active)
+                        VALUES (%s,%s,%s,'생활규정',%s,%s,%s,%s,%s)""",
                         (
                             year["year_id"],
                             row["code"],
@@ -85,6 +85,7 @@ async def mutate_rule(conn, actor, *, payload=None, rule_id=None, delete=False, 
                             row["name"],
                             row["points"],
                             row.get("description"),
+                            row["related_area"],
                             row["is_active"],
                         ),
                     )
@@ -92,12 +93,13 @@ async def mutate_rule(conn, actor, *, payload=None, rule_id=None, delete=False, 
                 else:
                     await cur.execute(
                         """UPDATE merit_rules SET title=%s,type=%s,default_points=%s,
-                        description=%s,is_active=%s WHERE rule_id=%s AND year_id=%s""",
+                        description=%s,related_area=%s,is_active=%s WHERE rule_id=%s AND year_id=%s""",
                         (
                             row["name"],
                             row["type"],
                             row["points"],
                             row.get("description"),
+                            row["related_area"],
                             row["is_active"],
                             rule_id,
                             year["year_id"],
@@ -116,8 +118,8 @@ async def mutate_rule(conn, actor, *, payload=None, rule_id=None, delete=False, 
             request=request,
             target_type="MERIT_RULE",
             details={
-                "before": {k: old[k] for k in ("type", "points", "is_active")} if old else None,
-                "after": {k: after[k] for k in ("type", "points", "is_active")},
+                "before": {k: old[k] for k in ("type", "points", "is_active", "related_area")} if old else None,
+                "after": {k: after[k] for k in ("type", "points", "is_active", "related_area")},
             },
         )
         return RuleView.model_validate(after)

@@ -5,10 +5,12 @@ from decimal import Decimal
 from typing import Annotated, Literal
 
 from pydantic import Field, StringConstraints, computed_field, field_validator, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 from schemas.common import StrictBaseModel
 from schemas.partc_common import JsonDecimal
 
+RelatedArea = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 PointType = Literal["MERIT", "DEMERIT"]
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=150)]
@@ -24,6 +26,7 @@ class RuleCreate(StrictBaseModel):
     type: PointType
     points: Points
     description: Text | None = None
+    related_area: RelatedArea | None = None
     is_active: bool = True
 
 
@@ -32,6 +35,7 @@ class RuleUpdate(StrictBaseModel):
     type: PointType | None = None
     points: Points | None = None
     description: Text | None = None
+    related_area: RelatedArea | None = None
     is_active: bool | None = None
 
     @field_validator("name", "type", "points", "is_active", mode="before")
@@ -59,13 +63,13 @@ class PointCreate(StrictBaseModel):
     rule_code: Code
     reason: Text
     occurred_at: date
-    related_area: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)] | None = None
+    related_area: RelatedArea | None = None
 
 
 class PointUpdate(StrictBaseModel):
-    points: Points | None = None
-    reason: Text | None = None
-    occurred_at: date | None = None
+    points: Points | SkipJsonSchema[None] = None
+    reason: Text | SkipJsonSchema[None] = None
+    occurred_at: date | SkipJsonSchema[None] = None
 
     @field_validator("points", "reason", "occurred_at", mode="before")
     @classmethod

@@ -3905,7 +3905,7 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
 
 ### [PNT-03] 상벌점 내역 목록 페이징 조회
 - **Method & Path**: `GET /api/v2/points`
-- **인가(RBAC)**: 학생 본인, 담당 정담임/부담임(학급 격리 강제), 관리자(`admin`)
+- **인가(RBAC)**: 학생 본인, 담당 정담임/부담임(학급 격리 강제), 일반교사(본인이 부여한 내역), 관리자(`admin`)
 - **Query Parameters**:
   - `student_id`: int (선택)
   - `type`: string (선택, `"MERIT"`, `"DEMERIT"`)
@@ -5798,9 +5798,10 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
 - **VOL-22~23**: GET은 year 선택, 기본 ACTIVE. PUT은 ACTIVE 학년도 관리자로 제한한다. `volunteer_criteria`에 저장하며 미설정 연도는 공식 기본값을 쓴다. 졸업 기준85h는 불변, 평일 기본 최대2h·예외/휴일 최대8h·도우미 최대20h이며 0.5h 단위로 강화만 허용한다. 설정 변경 이후의 계획 작성/수정/승인과 실적 신청/승인/직접 부여/Excel 확정에 적용한다. 과거 승인 실적은 소급 감액하지 않는다. 계획 반려/취소는 상한 강화 때문에 차단하지 않는다. GET/PUT 응답은 `CriteriaView`의 동일 필드명을 사용한다.
 - **VOL-16~17**: 아래 표준 교환 템플릿 `.xlsx`를 지원한다. 공급자별 원시 다운로드 파일의 임의 열/이름을 추측하지 않으며 이 템플릿으로 정규화한다. source_type은 `1365`/`NEIS`, 1시트·헤더 제외 최대500행·9열이다. 수식/하이퍼링크/외부 링크/추가 시트는 거부하고 Zip Bomb/압축 해제/셀 상한을 코어로 검사한다. 오류 리포트에는 행 번호와 코드만 반환한다. 학생 이름·UID 원문은 오류/감사 로그에 남기지 않는다.
 - Excel 미리보기는 사용자·용도·ACTIVE 연도에 바인딩된 600초 토큰이다. `skip_errors=false`에서 오류가 있으면 거부한다. 확정 시도에 토큰을 한 번 소비하며 실패 후에도 새 미리보기가 필요하다. 확정 시 최신 역할/학적/연도/일일 예산을 재검증하고 유효 행 전체를 하나의 트랜잭션으로 반영한다. 미리보기 행끼리의 합산은 확정 시 직렬화 아래 최종 검증하므로 각 행이 유효해도 배치 합산 초과 시 전체 롤백된다. 서로 다른 토큰의 동시 확정도 UNIQUE 키로 중복을 차단한다. 원본 다인 Excel은 삭제하며 개인 첨부로 공유하지 않는다.
-- **PNT-01/A/B/C**: 카탈로그 code/name은 DB rule_code/title, description은 신규 TEXT 컬럼이다. 규칙 points는 MERIT 양수/DEMERIT 음수이며 0/NaN/무한대/소수 둘째 자리 초과를 거부한다. 활성/비활성 목록은 year(기본 ACTIVE), type, is_active 필터를 지원하고 한 응답 최대1000개다. PUT은 필드 부분 갱신을 허용하며 null은 description만 허용한다. DELETE는 비활성화다. 기부여 내역은 규칙 개정에 소급 변경되지 않는다.
+- **PNT-01/A/B/C**: 카탈로그 code/name은 DB rule_code/title, description은 신규 TEXT 컬럼이다. 규칙 points는 MERIT 양수/DEMERIT 음수이며 0/NaN/무한대/소수 둘째 자리 초과를 거부한다. 활성/비활성 목록은 year(기본 ACTIVE), type, is_active 필터를 지원하고 한 응답 최대1000개다. PUT은 필드 부분 갱신을 허용하며 null은 description과 related_area에만 허용한다. DELETE는 비활성화다. 기부여 내역은 규칙 개정에 소급 변경되지 않는다.
+- **PNT-01**: 규정 생성·수정·조회에서 `related_area`를 지원한다. 수정에서 생략하면 기존 값을 유지하며 null은 연결을 해제한다. 변경은 이미 부여된 상벌점의 영역을 바꾸지 않는다.
 - **PNT-02~05**: 신규 점수/부여 교사/연도는 서버가 결정한다. `related_area`를 보낼 경우 선택한 마스터의 값과 동일해야 한다. DB points는 양의 magnitude와 type +/-로 저장하고 API는 signed points와 MERIT/DEMERIT를 반환한다. 신규 응답은 `point_id`와 호환 `merits_point_id`를 함께 제공한다. 목록/변경 DTO는 `PointView` 기준이다. PATCH는 부호 변경 없이 points/reason/occurred_at 부분 수정만 허용하고 null/빈 변경을 거부한다. 신규는 ACTIVE, 수정/삭제는 ACTIVE/GRACE_PERIOD만 허용한다. 날짜는 해당 학년도 3/1~다음해2월 말 안이어야 한다. 부여자는 코어 인가를 잠금 아래 재검증한다. 생성/수정/삭제와 `merits_log`/감사/알림은 같은 트랜잭션이다.
-- **PNT-07/10·20점 알림**: 순벌점은 calculator의 `calculate_merit_totals` Decimal 원액을 사용한다. 표시 반올림은 임계 판정에 쓰지 않는다. 당해 연도 학생 행 잠금 아래 기본 정담임/부담임+DEMERIT_ALERT_RECEIVER 교사에게 수신자별 한 번 발송한다. 관리자는 수신하지 않는다. 삭제/감액 후 재상승해도 같은 단계는 재발송하지 않는다. 신규 학년도에 기본10/20 임계 행을 최초 쓰기 때 초기화하며 기존 비활성 설정은 보존한다. 패널은 담임 전용이며 level10/20, year/grade/class_no 및 제한된 page/size를 지원한다.
+- **PNT-07/10·20점 알림**: 순벌점은 calculator의 `calculate_merit_totals` Decimal 원액을 사용한다. 표시 반올림은 임계 판정에 쓰지 않는다. 당해 연도 학생 행 잠금 아래 기본 정담임/부담임+DEMERIT_ALERT_RECEIVER 교사에게 수신자별 한 번 발송한다. 관리자는 수신하지 않는다. 삭제/감액 후 재상승해도 같은 단계는 재발송하지 않는다. 신규 학년도에 기본10/20 임계 행을 최초 쓰기 때 초기화하며 기존 비활성 설정은 보존한다. 위임 수신은 알림 센터 접근을 제공하며 임계 패널 조회 권한과 별개다. 패널은 담임 전용이며 level10/20, year/grade/class_no 및 제한된 page/size를 지원한다.
 - 모든 신규 경로는 JWT 선검증·실시간 Actor·일반60회/분 및 쓰기20회/분(POST/PUT/PATCH/DELETE) 공통 예산, Strict DTO, SrFormat 8필드, PII 없는 감사 로그를 적용한다. Decimal 연산과 JSON 숫자 표시는 분리한다.
 
 ### Excel 표준 교환 템플릿

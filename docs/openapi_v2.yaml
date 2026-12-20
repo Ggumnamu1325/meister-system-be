@@ -4064,24 +4064,21 @@ components:
     PartCPointUpdate:
       properties:
         points:
-          title: Points
-          nullable: true
           anyOf:
           - type: number
             maximum: 999.99
             minimum: -999.99
           - type: string
+          title: Points
         reason:
-          title: Reason
-          nullable: true
           type: string
           maxLength: 2000
           minLength: 1
+          title: Reason
         occurred_at:
-          title: Occurred At
-          nullable: true
           type: string
           format: date
+          title: Occurred At
       additionalProperties: false
       type: object
       title: PointUpdate
@@ -4176,6 +4173,12 @@ components:
           type: string
           maxLength: 2000
           minLength: 1
+        related_area:
+          title: Related Area
+          nullable: true
+          type: string
+          maxLength: 100
+          minLength: 1
         is_active:
           type: boolean
           title: Is Active
@@ -4217,6 +4220,12 @@ components:
           type: string
           maxLength: 2000
           minLength: 1
+        related_area:
+          title: Related Area
+          nullable: true
+          type: string
+          maxLength: 100
+          minLength: 1
         is_active:
           title: Is Active
           nullable: true
@@ -4249,6 +4258,12 @@ components:
           nullable: true
           type: string
           maxLength: 2000
+          minLength: 1
+        related_area:
+          title: Related Area
+          nullable: true
+          type: string
+          maxLength: 100
           minLength: 1
         is_active:
           type: boolean

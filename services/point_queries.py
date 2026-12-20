@@ -2,11 +2,11 @@
 
 from asyncmy.cursors import DictCursor
 
-from core.authorization import authorize_student_access
+from core.authorization import HOMEROOM_POSITIONS, authorize_student_access, resolve_teacher_scope
 from core.exceptions import AppException, ErrorCode
 from schemas.points import PointPage, ThresholdStudent
 from services.calculator import calculate_merit_totals
-from services.partc_scope import academic_year, audit_scope_denials, class_scope
+from services.partc_scope import academic_year, audit_scope_denials, class_scope, teacher_for_year
 from services.points import point_view
 from services.volunteer_audit import audit_plan
 from services.volunteer_db import plan_transaction
@@ -17,13 +17,19 @@ async def list_points(conn, actor, paging, *, student_id=None, year=None, kind=N
     async with plan_transaction(conn):
         ay = await academic_year(conn, year)
         scope = {"grade": None, "class_no": None}
+        effective = await teacher_for_year(conn, actor, ay["year_id"])
+        own_teacher_id = None
         if actor.role == "student":
             if student_id is not None and student_id != actor.student_id:
                 raise AppException(ErrorCode.FORBIDDEN)
             student_id = actor.student_id
+        elif effective.role == "teacher" and effective.position not in HOMEROOM_POSITIONS:
+            own_teacher_id = effective.teachers_id
+            if own_teacher_id is None:
+                raise AppException(ErrorCode.FORBIDDEN)
         else:
-            scope = await class_scope(conn, actor, ay["year_id"], request=request)
-        if student_id is not None:
+            scope = await resolve_teacher_scope(effective, conn, request=request)
+        if student_id is not None and own_teacher_id is None:
             await authorize_student_access(
                 actor.model_copy(update={"year_id": None}), student_id, conn, year_id=ay["year_id"], request=request
             )
@@ -38,6 +44,8 @@ async def list_points(conn, actor, paging, *, student_id=None, year=None, kind=N
             scope["grade"],
             scope["class_no"],
             scope["class_no"],
+            own_teacher_id,
+            own_teacher_id,
         )
         async with conn.cursor(cursor=DictCursor) as cur:
             await cur.execute(
@@ -47,7 +55,8 @@ async def list_points(conn, actor, paging, *, student_id=None, year=None, kind=N
                 WHERE m.year_id=%s AND COALESCE(m.is_deleted,FALSE)=FALSE
                 AND COALESCE(s.is_deleted,FALSE)=FALSE AND u.is_deleted=FALSE
                 AND (%s IS NULL OR m.student_id=%s) AND (%s IS NULL OR m.type=%s)
-                AND (%s IS NULL OR sar.grade=%s) AND (%s IS NULL OR sar.`class`=%s)""",
+                AND (%s IS NULL OR sar.grade=%s) AND (%s IS NULL OR sar.`class`=%s)
+                AND (%s IS NULL OR m.teachers_id=%s)""",
                 params,
             )
             total = int((await cur.fetchone())["total"])
@@ -61,6 +70,7 @@ async def list_points(conn, actor, paging, *, student_id=None, year=None, kind=N
                 AND COALESCE(s.is_deleted,FALSE)=FALSE AND u.is_deleted=FALSE
                 AND (%s IS NULL OR m.student_id=%s) AND (%s IS NULL OR m.type=%s)
                 AND (%s IS NULL OR sar.grade=%s) AND (%s IS NULL OR sar.`class`=%s)
+                AND (%s IS NULL OR m.teachers_id=%s)
                 ORDER BY m.occurred_at DESC,m.merits_point_id DESC LIMIT %s OFFSET %s""",
                 (*params, paging.size, paging.offset),
             )

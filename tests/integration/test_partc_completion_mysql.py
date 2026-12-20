@@ -243,14 +243,18 @@ async def test_criteria_stats_and_scope_http(env):
 
 async def test_point_catalog_sign_grant_owner_and_admin_transfer(env):
     database, _, _, a, c, h, _ = env
-    rule = await create_rule(c, h)
+    rule = await create_rule(c, h, related_area="인성/직업의식")
+    assert rule["related_area"] == "인성/직업의식"
     assert (await c.get("/api/v2/merit/rules", headers=h(0))).status_code == 200
     bad = await c.post(
         "/api/v2/merit/rules", headers=h(4), json={"code": "BAD", "name": "잘못된 부호", "type": "DEMERIT", "points": 1}
     )
     assert bad.json()["code"] == "INVALID_POINT_SIGN", bad.text
-    r = await c.put("/api/v2/merit/rules/" + str(rule["id"]), headers=h(4), json={"description": "설명"})
+    r = await c.put(
+        "/api/v2/merit/rules/" + str(rule["id"]), headers=h(4), json={"description": "설명", "related_area": "공동체"}
+    )
     assert r.status_code == 200, r.text
+    assert r.json()["data"]["related_area"] == "공동체"
     body = {
         "student_id": a[0].student_id,
         "rule_code": rule["code"],
@@ -263,6 +267,10 @@ async def test_point_catalog_sign_grant_owner_and_admin_transfer(env):
     assert r.status_code == 201, r.text
     pid = r.json()["data"]["point_id"]
     assert r.json()["data"]["threshold_alert_triggered"]
+    async with database() as conn, conn.cursor() as cur:
+        await cur.execute("SELECT related_area FROM merits WHERE merits_point_id=%s", (pid,))
+        assert (await cur.fetchone())[0] == "공동체"
+    assert (await c.patch(f"/api/v2/points/{pid}", headers=h(3), json={"reason": None})).status_code == 400
     assert (await c.patch(f"/api/v2/points/{pid}", headers=h(2), json={"points": -11})).status_code == 403
     assert (await c.patch(f"/api/v2/points/{pid}", headers=h(4), json={"points": -11})).status_code == 403
     r = await c.patch(f"/api/v2/points/{pid}", headers=h(3), json={"points": -11})
@@ -272,11 +280,19 @@ async def test_point_catalog_sign_grant_owner_and_admin_transfer(env):
     r = await c.get("/api/v2/points", headers=h(0))
     assert r.status_code == 200 and r.json()["data"]["total"] == 1, r.text
     assert (await c.get("/api/v2/points", headers=h(1))).json()["data"]["total"] == 0
-    assert (await c.get("/api/v2/points", headers=h(3))).status_code == 403
+    owned = await c.get("/api/v2/points?size=1", headers=h(3))
+    assert owned.status_code == 200 and owned.json()["data"]["total"] == 1, owned.text
+    assert owned.json()["metadata"]["total_elements"] == 1
+    other = await c.get(f"/api/v2/points?student_id={a[0].student_id}", headers=h(5))
+    assert other.status_code == 200 and other.json()["data"]["total"] == 0, other.text
     r = await c.get("/api/v2/points/notifications/threshold?level=10", headers=h(2))
     assert r.status_code == 200, r.text
     assert r.json()["data"][0]["student_id"] == a[0].student_id and r.json()["data"][0]["homeroom_notified"]
     assert (await c.get("/api/v2/points/notifications/threshold", headers=h(4))).status_code == 403
+    assert (await c.get("/api/v2/points/notifications/threshold", headers=h(5))).status_code == 403
+    delegated = await c.get("/api/v2/notifications", headers=h(5))
+    assert delegated.status_code == 200, delegated.text
+    assert any(item["target_type"] == "MERIT_THRESHOLD" for item in delegated.json()["data"]["items"])
     async with database() as conn, conn.cursor() as cur:
         await cur.execute("UPDATE teachers SET is_deleted=TRUE WHERE teachers_id=%s", (a[3].teachers_id,))
     r = await c.delete(f"/api/v2/points/{pid}", headers=h(4))

@@ -22,8 +22,7 @@ async def academic_year(conn, year=None):
     return row
 
 
-async def class_scope(conn, actor, year_id, *, grade=None, class_no=None, request=None):
-    effective = actor
+async def teacher_for_year(conn, actor, year_id):
     if actor.role == "teacher":
         async with conn.cursor(cursor=DictCursor) as cur:
             await cur.execute(
@@ -32,9 +31,13 @@ async def class_scope(conn, actor, year_id, *, grade=None, class_no=None, reques
                 (actor.teachers_id, year_id),
             )
             row = await cur.fetchone()
-        effective = actor.model_copy(update=row or {"position": "일반교사", "grade": None, "class_no": None})
+        return actor.model_copy(update=row or {"position": "일반교사", "grade": None, "class_no": None})
+    return actor
+
+
+async def class_scope(conn, actor, year_id, *, grade=None, class_no=None, request=None):
     return await resolve_teacher_scope(
-        effective, conn, requested_grade=grade, requested_class=class_no, request=request
+        await teacher_for_year(conn, actor, year_id), conn, requested_grade=grade, requested_class=class_no, request=request
     )
 
 

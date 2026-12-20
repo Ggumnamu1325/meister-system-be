@@ -83,6 +83,15 @@ def test_strict_contract_blocks_mass_assignment_null_nan_and_weakened_limits(mod
         model.model_validate(payload)
 
 
+def test_point_patch_schema_allows_omission_and_rejects_explicit_null():
+    assert PointUpdate(reason="사유").model_dump(exclude_unset=True) == {"reason": "사유"}
+    properties = PointUpdate.model_json_schema()["properties"]
+    for field in ("points", "reason", "occurred_at"):
+        assert {"type": "null"} not in properties[field].get("anyOf", [])
+        with pytest.raises(ValidationError):
+            PointUpdate.model_validate({field: None})
+
+
 def test_net_demerit_decimal_ssot_no_premature_rounding():
     rows = [
         {"type": "-", "points": Decimal("9.99")},

@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BeforeValidator
 
 from core.authorization import Actor, authorize_point_mutation
-from core.pagination import PaginationParams
+from core.pagination import PaginationParams, build_page_metadata
 from routers.volunteer_guard import PlanGuardRoute
 from routers.volunteer_plans import Db, PlanId, Redis
 from schemas.common import SrFormat
@@ -104,11 +104,10 @@ async def list_points(
     type: Kind = None,
     year: Year = None,
 ):
-    return SrFormat[PointPage].ok(
-        data=await point_queries.list_points(
-            conn, actor, paging, student_id=student_id, kind=type, year=year, request=request
-        )
+    data = await point_queries.list_points(
+        conn, actor, paging, student_id=student_id, kind=type, year=year, request=request
     )
+    return SrFormat[PointPage].ok(data=data, metadata=build_page_metadata(paging.page, paging.size, data.total))
 
 
 @points_router.get("/points/notifications/threshold", response_model=SrFormat[list[ThresholdStudent]])
