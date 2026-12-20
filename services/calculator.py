@@ -599,25 +599,27 @@ def evaluate_composite_rule(
 def _extract_pass_grades(policy: dict[str, Any] | None) -> tuple[str, ...]:
     if not policy:
         return ("S", "A", "B")
+    minimum = str(policy.get("required_min_area_grade") or "B").strip().upper()
+    allowed = {"S": ("S",), "A": ("S", "A"), "B": ("S", "A", "B")}.get(minimum)
+    if allowed is None:
+        raise AppException(ErrorCode.CONFLICT, "인증 정책의 등급이 올바르지 않습니다.")
     raw = policy.get("pass_grades_json")
+    if raw is None:
+        return allowed
     if isinstance(raw, str):
         try:
             raw = json.loads(raw)
-        except json.JSONDecodeError:
-            raw = None
-    if isinstance(raw, (list, tuple)) and raw:
-        declared = tuple(str(g).strip().upper() for g in raw if str(g).strip())
-        minimum = str(policy.get("required_min_area_grade") or "B").strip().upper()
-        allowed = {"S": ("S",), "A": ("S", "A"), "B": ("S", "A", "B")}.get(minimum)
-        if allowed is None or any(g not in ("S", "A", "B") for g in declared):
-            raise AppException(ErrorCode.CONFLICT, "인증 정책의 등급이 올바르지 않습니다.")
-        return tuple(g for g in allowed if g in declared)
-    min_grade = str(policy.get("required_min_area_grade") or "B").strip().upper()
-    if min_grade == "S":
-        return ("S",)
-    if min_grade == "A":
-        return ("S", "A")
-    return ("S", "A", "B")
+        except json.JSONDecodeError as exc:
+            raise AppException(ErrorCode.CONFLICT, "인증 정책의 통과 등급 목록이 손상되었습니다.") from exc
+    if not isinstance(raw, (list, tuple)) or not raw:
+        raise AppException(ErrorCode.CONFLICT, "인증 정책의 통과 등급 목록이 비어 있거나 올바르지 않습니다.")
+    declared = tuple(str(g).strip().upper() for g in raw)
+    if any(g not in ("S", "A", "B") for g in declared):
+        raise AppException(ErrorCode.CONFLICT, "인증 정책의 등급이 올바르지 않습니다.")
+    result = tuple(g for g in allowed if g in declared)
+    if not result:
+        raise AppException(ErrorCode.CONFLICT, "인증 정책의 최소 등급과 통과 등급이 충돌합니다.")
+    return result
 
 
 def calculate_student_certification(
