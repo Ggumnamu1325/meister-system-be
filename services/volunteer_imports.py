@@ -4,6 +4,8 @@ import asyncio
 import hashlib
 import json
 import secrets
+from collections import defaultdict
+from decimal import Decimal
 
 from asyncmy.cursors import DictCursor
 from asyncmy.errors import IntegrityError
@@ -72,6 +74,7 @@ async def preview(database, actor, file, source, redis, *, request=None):
     accepted = []
     source_db = "EXCEL_1365" if source == "1365" else "EXCEL_NEIS"
     seen = set()
+    daily_hours = defaultdict(Decimal)
     async with database() as conn:
         if actor.token:
             actor = await authenticate_bearer_token(token=actor.token, conn=conn, redis=redis)
@@ -94,6 +97,7 @@ async def preview(database, actor, file, source, redis, *, request=None):
                         duplicate = await cur.fetchone()
                     if duplicate or digest in seen:
                         raise AppException(ErrorCode.CONFLICT)
+                    daily_key = (sid, item.activity_date)
                     await validate_reviewed_record_budget(
                         conn,
                         actor,
@@ -102,7 +106,9 @@ async def preview(database, actor, file, source, redis, *, request=None):
                         verified_is_holiday=item.verified_is_holiday,
                         verified_has_no_classes=item.verified_has_no_classes,
                         verified_special_reason=item.verified_special_reason,
+                        pending_daily_hours=daily_hours[daily_key],
                     )
+                    daily_hours[daily_key] += item.approved_hours
                     seen.add(digest)
                     accepted.append({"row": rownum, "student_id": sid, "item": item.model_dump(mode="json")})
                 except AppException as exc:

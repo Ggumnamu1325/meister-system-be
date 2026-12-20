@@ -69,6 +69,11 @@ def parse_excel(path: Path):
             data = {
                 k: sanitize_excel_cell(v) if isinstance(v, str) else v for k, v in zip(header, values) if v is not None
             }
+            for key in ("student_uid", "confirmation_number"):
+                value = data.get(key)
+                # Excel only preserves 15 significant digits in numeric cells.
+                if type(value) in (int, float) and 0 <= value < 10**15 and value == int(value):
+                    data[key] = str(int(value))
             if hasattr(data.get("activity_date"), "date"):
                 data["activity_date"] = data["activity_date"].date()
             try:

@@ -9,6 +9,7 @@ from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from uuid import uuid4
+from zipfile import ZipFile
 
 import asyncmy
 import httpx
@@ -357,7 +358,11 @@ async def test_excel_preview_owner_once_duplicate_and_skip_errors(env):
         [a[0].student_uid, "CERT-1", "활동", "기관", "2035-03-06", 1, False, False, None],
         ["missing-uid", "CERT-X", "활동", "기관", "2035-03-06", 1, False, False, None],
     ]
-    data = workbook(rows)
+    large_workbook = io.BytesIO(workbook(rows))
+    with ZipFile(large_workbook, "a") as archive:
+        archive.writestr("test-padding.bin", bytes(2 * 1024 * 1024))
+    data = large_workbook.getvalue()
+    assert len(data) > 2 * 1024 * 1024
     r = await upload(c, h, data)
     assert r.status_code == 200, r.text
     p = r.json()["data"]
@@ -388,17 +393,35 @@ async def test_excel_confirm_revalidates_atomic_budget_and_year(env):
     )
     r = await upload(c, h, content, source="NEIS")
     assert r.status_code == 200, r.text
-    assert r.json()["data"]["valid_rows_count"] == 2
+    preview = r.json()["data"]
+    assert preview["valid_rows_count"] == 1
+    assert preview["errors"] == [{"row": 3, "reason": "VOLUNTEER_DAILY_LIMIT_EXCEEDED"}]
     path = "/api/v2/volunteer/records/upload-excel/confirm"
-    token = r.json()["data"]["preview_token"]
-    r = await c.post(path, headers=h(2), json={"preview_token": token})
+    granted = await upload(
+        c,
+        h,
+        workbook(
+            [
+                [a[0].student_uid, "OTHER", "활동", "기관", "2035-03-07", 1, False, False, None],
+            ]
+        ),
+    )
+    applied = await c.post(path, headers=h(2), json={"preview_token": granted.json()["data"]["preview_token"]})
+    assert applied.status_code == 200, applied.text
+    r = await c.post(path, headers=h(2), json={"preview_token": preview["preview_token"], "skip_errors": True})
     assert r.json()["code"] == "VOLUNTEER_DAILY_LIMIT_EXCEEDED", r.text
     async with database() as conn, conn.cursor() as cur:
         await cur.execute("SELECT COUNT(*) FROM volunteer_records WHERE student_id=%s", (a[0].student_id,))
-        assert (await cur.fetchone())[0] == 0
+        assert (await cur.fetchone())[0] == 1
         await cur.execute("SELECT COUNT(*) FROM volunteer_import_entries WHERE year_id=%s", (a[0].year_id,))
-        assert (await cur.fetchone())[0] == 0
-    r = await upload(c, h, content)
+        assert (await cur.fetchone())[0] == 1
+    next_day = workbook(
+        [
+            [a[0].student_uid, "NEXT", "활동", "기관", "2035-03-08", 1, False, False, None],
+        ]
+    )
+    r = await upload(c, h, next_day)
+    assert r.json()["data"]["valid_rows_count"] == 1
     token = r.json()["data"]["preview_token"]
     async with database() as conn, conn.cursor() as cur:
         await cur.execute("UPDATE academic_years SET status='CLOSED' WHERE year_id=%s", (a[0].year_id,))

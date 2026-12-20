@@ -8,6 +8,7 @@ import pytest
 from pydantic import ValidationError
 
 from core.exceptions import AppException, ErrorCode
+from core.middleware import DEFAULT_MAX_BODY_BYTES, UPLOAD_MAX_BODY_BYTES, _resolve_body_limit
 from schemas.points import PointCreate, PointUpdate, RuleCreate, RuleUpdate
 from schemas.volunteer_imports import ImportConfirm
 from schemas.volunteer_statistics import CriteriaUpdate
@@ -53,6 +54,40 @@ def test_parser_sanitizes_text_and_masks_invalid_rows(tmp_path):
     w.close()
     total, valid, errors = parse_excel(p)
     assert not valid and errors == [{"row": 2, "reason": "INVALID_ROW"}]
+
+
+@pytest.mark.parametrize(
+    "uid, confirmation, expected",
+    [
+        (12345, 12345.0, ("12345", "12345")),
+        ("00123", "00001", ("00123", "00001")),
+        (1.5, 12345, None),
+        (True, 12345, None),
+        (12345, 1234567890123456, None),
+    ],
+)
+def test_parser_normalizes_only_exact_numeric_identifiers(tmp_path, uid, confirmation, expected):
+    path = tmp_path / "ids.xlsx"
+    make_book(path)
+    wb = openpyxl.load_workbook(path)
+    wb.active["A2"] = uid
+    wb.active["B2"] = confirmation
+    wb.save(path)
+    wb.close()
+    total, valid, errors = parse_excel(path)
+    assert total == 1
+    if expected is None:
+        assert not valid and errors == [{"row": 2, "reason": "INVALID_ROW"}]
+    else:
+        assert not errors
+        assert (valid[0][1].student_uid, valid[0][1].confirmation_number) == expected
+
+
+def test_excel_multipart_uses_only_the_upload_body_limit():
+    path = "/api/v2/volunteer/records/upload-excel"
+    assert _resolve_body_limit("POST", path) == UPLOAD_MAX_BODY_BYTES
+    assert _resolve_body_limit("POST", path + "/confirm") == DEFAULT_MAX_BODY_BYTES
+    assert _resolve_body_limit("GET", path) == DEFAULT_MAX_BODY_BYTES
 
 
 @pytest.mark.parametrize(
