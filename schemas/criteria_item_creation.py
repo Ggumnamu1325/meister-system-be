@@ -20,7 +20,7 @@ def validate_rule_config(config, scoring_type):
             parsed = Decimal(str(value))
         except InvalidOperation as exc:
             raise ValueError("배점 수치가 올바르지 않습니다.") from exc
-        if not parsed.is_finite() or abs(parsed) > Decimal(1000000000):
+        if not parsed.is_finite() or parsed.copy_abs() > Decimal(1000000000):
             raise ValueError("배점 수치가 허용 범위를 벗어났습니다.")
 
     for key in ("score", "fixed_score", "base_score", "unit_score", "unit_rate", "score_per_count",

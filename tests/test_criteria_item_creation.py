@@ -25,7 +25,8 @@ def test_all_eight_types_follow_shared_calculator(code):
 
 @pytest.mark.parametrize("config", [{"type": "UNKNOWN"}, {"type": "LOOKUP_TABLE"},
     {"rates": "fast"}, {"table": [1]}, {"score": "invalid"}, {"score": True}, {"rubric": "invalid"},
-    {"brackets": [{"min": 10, "max": 1}]}, {"score": float("inf")}])
+    {"brackets": [{"min": 10, "max": 1}]}, {"score": float("inf")},
+    {"score": "1e999999999"}, {"score": "-1e999999999"}])
 def test_malformed_config_is_rejected(config):
     with pytest.raises(ValidationError):
         CriteriaItemCreate(name="평가", target_grade=2, max_score=50, scoring_type=1, rule_config=config)
