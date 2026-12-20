@@ -10,7 +10,6 @@ services/calculator.py - Meister V2 배점 엔진, 동적 급간, SSOT 집계 �
 
 from __future__ import annotations
 
-import contextlib
 import json
 import re
 from collections.abc import Sequence
@@ -18,6 +17,7 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
 from core.audit import record_audit_log
+from core.database import safe_close_connection
 from core.exceptions import AppException, ErrorCode
 
 try:
@@ -606,7 +606,12 @@ def _extract_pass_grades(policy: dict[str, Any] | None) -> tuple[str, ...]:
         except json.JSONDecodeError:
             raw = None
     if isinstance(raw, (list, tuple)) and raw:
-        return tuple(str(g).strip().upper() for g in raw if str(g).strip())
+        declared = tuple(str(g).strip().upper() for g in raw if str(g).strip())
+        minimum = str(policy.get("required_min_area_grade") or "B").strip().upper()
+        allowed = {"S": ("S",), "A": ("S", "A"), "B": ("S", "A", "B")}.get(minimum)
+        if allowed is None or any(g not in ("S", "A", "B") for g in declared):
+            raise AppException(ErrorCode.CONFLICT, "인증 정책의 등급이 올바르지 않습니다.")
+        return tuple(g for g in allowed if g in declared)
     min_grade = str(policy.get("required_min_area_grade") or "B").strip().upper()
     if min_grade == "S":
         return ("S",)
@@ -767,11 +772,10 @@ def calculate_student_certification(
     min_total_score = (
         to_decimal(policy["min_total_score"]) if policy and policy.get("min_total_score") is not None else None
     )
-    min_achieved_area_count = (
-        int(policy["min_achieved_area_count"])
-        if policy and policy.get("min_achieved_area_count") is not None
-        else len(areas)
-    )
+    configured_count = policy.get("min_achieved_area_count") if policy else None
+    if configured_count is not None and (isinstance(configured_count, bool) or configured_count != 5):
+        raise AppException(ErrorCode.CONFLICT, "인증 정책은 전 영역 달성 기준(NULL 또는 5)만 허용합니다.")
+    min_achieved_area_count = 5
 
     area_results: list[dict[str, Any]] = []
     total_score = _ZERO
@@ -1358,11 +1362,13 @@ async def copy_criteria_from_year(
             await conn.rollback()
         except Exception:  # noqa: BLE001
             # 어떤 롤백 오류라도 연결 재사용을 막아야 한다. DB는 연결 종료 시 롤백한다.
-            conn.close()
+            safe_close_connection(conn)
         raise
     finally:
-        with contextlib.suppress(Exception):
+        try:
             await conn.autocommit(True)
+        except Exception:  # noqa: BLE001
+            safe_close_connection(conn)
 
     return {
         "source_year": source_year,

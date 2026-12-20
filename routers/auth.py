@@ -32,7 +32,7 @@ from core.authorization import (
 )
 from core.circuit_breaker import StrictRedisWrapper
 from core.config import get_settings
-from core.database import get_db, get_redis
+from core.database import get_db, get_redis, restore_autocommit_or_close, rollback_or_close
 from core.email import mask_email, send_otp_email, validate_email_format
 from core.exceptions import AppException, ErrorCode, RedisUnavailableError
 from core.security import (
@@ -609,6 +609,13 @@ async def verify_otp_code(
     ).model_dump()
 
 
+def _is_duplicate_key_error(exc: BaseException) -> bool:
+    if type(exc).__name__ != "IntegrityError":
+        return False
+    args = getattr(exc, "args", ())
+    return bool(args) and args[0] == 1062
+
+
 @auth_router.post("/forgot-password")
 async def forgot_password(
     req: ForgotPasswordRequest,
@@ -665,12 +672,11 @@ async def forgot_password(
         )
         await revoke_all_user_tokens(redis, user_uuid)
         await conn.commit()
-    except Exception:
-        await conn.rollback()
+    except BaseException:
+        await rollback_or_close(conn)
         raise
     finally:
-        with contextlib.suppress(Exception):
-            await conn.autocommit(True)
+        await restore_autocommit_or_close(conn)
 
     try:
         await redis.delete(f"login_lockout:{user_uuid}", f"login_fail:{user_uuid}")
@@ -834,7 +840,8 @@ async def register_with_invitation(
                 )
 
             if role_str == "student":
-                assert yr_row is not None
+                if yr_row is None:
+                    raise AppException(ErrorCode.INACTIVE_YEAR, "활성 학년도 정보가 없어 학적을 생성할 수 없습니다.")
                 student_uid = f"S{target_year}-{new_uuid[:8].upper()}"
                 await cur.execute(
                     """
@@ -871,12 +878,16 @@ async def register_with_invitation(
             ip_address=client_ip,
         )
         await conn.commit()
-    except Exception:
-        await conn.rollback()
+    except BaseException as exc:
+        await rollback_or_close(conn)
+        if _is_duplicate_key_error(exc):
+            raise AppException(
+                ErrorCode.DUPLICATE_LOGIN_ID,
+                "이미 사용 중인 계정 ID 또는 이메일 주소입니다.",
+            ) from exc
         raise
     finally:
-        with contextlib.suppress(Exception):
-            await conn.autocommit(True)
+        await restore_autocommit_or_close(conn)
 
     return SrFormat.ok(
         data={"uuid": new_uuid, "id": login_id, "email": email},
@@ -957,12 +968,11 @@ async def force_change_password(
         new_refresh = create_refresh_token(actor.uuid, jti=new_refresh_jti)
         await store_refresh_token(redis, actor.uuid, new_refresh_jti)
         await conn.commit()
-    except Exception:
-        await conn.rollback()
+    except BaseException:
+        await rollback_or_close(conn)
         raise
     finally:
-        with contextlib.suppress(Exception):
-            await conn.autocommit(True)
+        await restore_autocommit_or_close(conn)
 
     return SrFormat.ok(
         data={
@@ -1030,6 +1040,18 @@ async def change_email(
             )
             if await cur.fetchone():
                 raise AppException(ErrorCode.DUPLICATE_LOGIN_ID, "이미 사용 중인 이메일 주소입니다.")
+            if actor.role == "student":
+                await cur.execute(
+                    "SELECT uuid FROM students WHERE email = %s AND uuid != %s LIMIT 1",
+                    (new_email, actor.uuid),
+                )
+            else:
+                await cur.execute(
+                    "SELECT uuid FROM teachers WHERE email = %s AND uuid != %s LIMIT 1",
+                    (new_email, actor.uuid),
+                )
+            if await cur.fetchone():
+                raise AppException(ErrorCode.DUPLICATE_LOGIN_ID, "이미 사용 중인 이메일 주소입니다.")
 
             consumed = await consume_one_time_key(redis, one_time_key)
             if not consumed:
@@ -1056,12 +1078,13 @@ async def change_email(
         )
         await revoke_all_user_tokens(redis, actor.uuid, current_jti=actor.jti)
         await conn.commit()
-    except Exception:
-        await conn.rollback()
+    except BaseException as exc:
+        await rollback_or_close(conn)
+        if _is_duplicate_key_error(exc):
+            raise AppException(ErrorCode.DUPLICATE_LOGIN_ID, "이미 사용 중인 이메일 주소입니다.") from exc
         raise
     finally:
-        with contextlib.suppress(Exception):
-            await conn.autocommit(True)
+        await restore_autocommit_or_close(conn)
 
     return SrFormat.ok(
         data=None,
@@ -1129,12 +1152,11 @@ async def change_password(
         )
         await revoke_all_user_tokens(redis, actor.uuid, current_jti=actor.jti)
         await conn.commit()
-    except Exception:
-        await conn.rollback()
+    except BaseException:
+        await rollback_or_close(conn)
         raise
     finally:
-        with contextlib.suppress(Exception):
-            await conn.autocommit(True)
+        await restore_autocommit_or_close(conn)
 
     return SrFormat.ok(
         data=None,

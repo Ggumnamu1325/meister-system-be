@@ -9,23 +9,52 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile, status
 from fastapi.responses import StreamingResponse
+from fastapi.routing import APIRoute
 
 from core.audit import record_audit_log
-from core.authorization import Actor, authorize_file_ownership, get_current_user
+from core.authorization import Actor, authorize_file_ownership, get_current_user, http_bearer
 from core.circuit_breaker import StrictRedisWrapper
 from core.database import get_db, get_redis
 from core.exceptions import AppException, ErrorCode
 from core.security import (
+    TokenPurpose,
     check_rate_limit,
     consume_download_ticket,
     create_download_ticket,
+    decode_token,
     get_client_ip,
 )
 from core.storage import delete_upload_files_safely, open_download_stream, save_upload_file
 from schemas.auth import UploadFileResponse, UploadTicketRequest, UploadTicketResponse
 from schemas.common import SrFormat
 
-uploads_router = APIRouter(prefix="/uploads", tags=["Part A - Platform & Auth"])
+
+class UploadGuardRoute(APIRoute):
+    """POST /api/v2/uploads multipart 파싱 전 JWT 헤더/서명을 선검증합니다."""
+
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def guarded(request: Request):
+            if (
+                request.method == "POST"
+                and request.url.path.rstrip("/") == "/api/v2/uploads"
+                and get_current_user not in request.app.dependency_overrides
+            ):
+                credentials = await http_bearer(request)
+                if not credentials or not credentials.credentials:
+                    raise AppException(ErrorCode.UNAUTHORIZED, "인증 토큰이 누락되었거나 Bearer 형식이 아닙니다.")
+                decode_token(credentials.credentials, TokenPurpose.ACCESS)
+            return await handler(request)
+
+        return guarded
+
+
+uploads_router = APIRouter(
+    prefix="/uploads",
+    tags=["Part A - Platform & Auth"],
+    route_class=UploadGuardRoute,
+)
 _ADMIN_ONLY_UPLOAD_CATEGORIES = frozenset({"system", "exports"})
 _DAILY_UPLOAD_COUNT_LIMIT = 100
 _DAILY_UPLOAD_BYTES_LIMIT = 500 * 1024 * 1024  # 500MB / day / user
