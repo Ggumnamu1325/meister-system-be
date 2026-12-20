@@ -666,6 +666,9 @@ def calculate_student_certification(
             if area_name_key in area_id_by_name:
                 aid = area_id_by_name[area_name_key]
 
+        if is_cumulative and aid not in valid_area_ids and int(sub.get("status_code") or 1) in (3, 7, 8):
+            raise AppException(ErrorCode.CONFLICT, "과거 실적의 영역 연결을 확인해야 합니다.")
+
         iid = sub.get("item_id")
         st_code = int(sub.get("status_code") or 1)
         g_score = to_decimal(sub.get("granted_score"), "0")
@@ -700,7 +703,7 @@ def calculate_student_certification(
         else:
             item_key = iid
 
-        if item_key:
+        if item_key and st_code in (3, 7, 8):
             prev_meta = area_item_meta.get(item_key)
             if prev_meta is None:
                 area_item_meta[item_key] = {
@@ -708,10 +711,28 @@ def calculate_student_certification(
                     "item_max_score": item_max,
                     "rule_config": sub.get("rule_config"),
                     "group_id": group_id,
+                    "group_name": str(sub.get("group_name") or (item_groups or {}).get(group_id, {}).get("name") or "").strip(),
                     "max_count_per_year": max_count_per_year,
                     "max_score_per_grade": max_score_per_grade,
                 }
             else:
+                if is_cumulative:
+                    incoming = {
+                        "scoring_type": sc_type, "item_max_score": item_max,
+                        "rule_config": sub.get("rule_config"),
+                        "group_name": str(sub.get("group_name") or (item_groups or {}).get(group_id, {}).get("name") or "").strip(),
+                        "max_count_per_year": max_count_per_year, "max_score_per_grade": max_score_per_grade,
+                    }
+                    for key, value in incoming.items():
+                        previous = prev_meta.get(key)
+                        if key == "rule_config":
+                            equal = parse_rule_config(previous) == parse_rule_config(value)
+                        elif key in ("item_max_score", "max_count_per_year", "max_score_per_grade"):
+                            equal = previous is None or value is None or to_decimal(previous) == to_decimal(value)
+                        else:
+                            equal = previous == value
+                        if previous is not None and value is not None and not equal:
+                            raise AppException(ErrorCode.CONFLICT, "연도별 항목 기준이 달라 누적 기준을 확인해야 합니다.")
                 if prev_meta.get("item_max_score") is None and item_max is not None:
                     prev_meta["item_max_score"] = item_max
                 if prev_meta.get("rule_config") is None and sub.get("rule_config") is not None:
@@ -919,7 +940,10 @@ def calculate_student_certification(
 
     total_score_rounded = round_decimal(total_score, 1)
     # 일부 영역만 조회되거나 같은 영역이 중복돼도 전 영역 달성으로 판정하지 않는다.
-    complete = len(areas) == 5 and len({row["areaId"] for row in area_results}) == 5
+    complete = (
+        len(areas) == 5 and len({row["areaId"] for row in area_results}) == 5
+        and len({str(area["name"]).strip() for area in areas if str(area.get("name") or "").strip()}) == 5
+    )
     meets_area_policy = complete and achieved_area_count == 5 and achieved_area_count >= min_achieved_area_count
     meets_total_policy = min_total_score is None or total_score >= min_total_score
     all_areas_achieved = meets_area_policy and meets_total_policy
@@ -950,7 +974,7 @@ def calculate_student_certification(
 
 
 def _normalize_cumulative_thresholds(
-    thresholds_by_area: dict[Any, dict[str, Any]] | None,
+    thresholds_by_area: dict[Any, dict[str, Any]] | None, *, strict: bool = False,
 ) -> dict[int, dict[str, Any]] | None:
     """3년 누적 판정 시 기준 학년도 공통 급간(`grade=0`)을 우선 적용하도록 매핑을 정규화합니다."""
     if not thresholds_by_area:
@@ -964,6 +988,8 @@ def _normalize_cumulative_thresholds(
         else:
             aid = int(key)
             grd = int(row.get("grade")) if isinstance(row, dict) and row.get("grade") is not None else 0
+        if strict and grd != 0:
+            continue
         rank = 0 if grd == 0 else grd
         if aid not in normalized or rank < grade_rank[aid]:
             normalized[aid] = row
@@ -989,7 +1015,7 @@ def calculate_cumulative_certification(
     - 기준 학년도 `certification_areas` + `area_grade_thresholds.grade = 0` 공통 급간을 우선 적용합니다.
     - 학년도별 상이한 `area_id`/`item_id`/`group_id`는 `area_name`/`canonical_item_key`/`item_name`/`group_name`으로 정규화해 합산합니다.
     """
-    normalized_thresholds = _normalize_cumulative_thresholds(thresholds_by_area)
+    normalized_thresholds = _normalize_cumulative_thresholds(thresholds_by_area, strict=strict_thresholds)
     cert_result = calculate_student_certification(
         areas=areas,
         submissions=submissions,
