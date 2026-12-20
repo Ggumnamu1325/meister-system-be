@@ -144,6 +144,10 @@ async def test_vuln01_admin_registration_2fa_must_change_and_no_teacher_row(
                 "name": "신규관리자",
                 "email": "newadmin@bssm.hs.kr",
                 "register_token": tok,
+                "terms_agreed": True,
+                "terms_version": "2026-12-21",
+                "privacy_agreed": True,
+                "privacy_version": "2026-12-21",
             },
         )
         assert r_no_code.status_code == 403
@@ -158,6 +162,10 @@ async def test_vuln01_admin_registration_2fa_must_change_and_no_teacher_row(
                 "name": "신규관리자",
                 "email": "newadmin@bssm.hs.kr",
                 "register_token": tok,
+                "terms_agreed": True,
+                "terms_version": "2026-12-21",
+                "privacy_agreed": True,
+                "privacy_version": "2026-12-21",
                 "admin_registration_code": "WrongCode!",
             },
         )
@@ -174,6 +182,10 @@ async def test_vuln01_admin_registration_2fa_must_change_and_no_teacher_row(
                 "name": "신규관리자",
                 "email": "newadmin@bssm.hs.kr",
                 "register_token": tok,
+                "terms_agreed": True,
+                "terms_version": "2026-12-21",
+                "privacy_agreed": True,
+                "privacy_version": "2026-12-21",
                 "admin_registration_code": "SuperAdminSecret2026!",
             },
         )

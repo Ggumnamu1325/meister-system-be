@@ -709,6 +709,11 @@ async def register_with_invitation(
     if not validate_email_format(email):
         raise AppException(ErrorCode.VALIDATION_ERROR, "올바른 이메일 형식이 아닙니다.")
 
+    terms_version = req.terms_version.strip()
+    privacy_version = req.privacy_version.strip()
+    if not terms_version or not privacy_version:
+        raise AppException(ErrorCode.VALIDATION_ERROR, "이용약관 및 개인정보처리방침 버전 정보는 필수입니다.")
+
     reg_payload = decode_token(req.register_token, TokenPurpose.REGISTER)
     token_email = str(reg_payload.get("email") or "").strip().lower()
     if token_email != email:
@@ -838,6 +843,14 @@ async def register_with_invitation(
                     """,
                     (new_uuid, login_id, pw_hash, email, role_code),
                 )
+
+            await cur.execute(
+                """
+                INSERT INTO user_policy_consents (user_uuid, policy_type, policy_version, agreed)
+                VALUES (%s, 'TERMS', %s, TRUE), (%s, 'PRIVACY', %s, TRUE)
+                """,
+                (new_uuid, terms_version, new_uuid, privacy_version),
+            )
 
             if role_str == "student":
                 if yr_row is None:

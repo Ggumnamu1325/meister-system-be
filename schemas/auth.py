@@ -65,6 +65,10 @@ class RegisterRequest(StrictBaseModel):
     name: str = Field(..., min_length=1, max_length=20, description="실명")
     email: str = Field(..., min_length=5, max_length=255, description="이메일 주소")
     register_token: str = Field(..., min_length=1, description="OTP(purpose=register) 검증으로 발급된 1회성 가입 토큰")
+    terms_agreed: Literal[True] = Field(..., description="이용약관 필수 동의")
+    terms_version: str = Field(..., min_length=1, max_length=20, description="동의한 이용약관 버전 또는 시행일")
+    privacy_agreed: Literal[True] = Field(..., description="개인정보 수집·이용 필수 동의")
+    privacy_version: str = Field(..., min_length=1, max_length=20, description="동의한 개인정보처리방침 버전 또는 시행일")
     admin_registration_code: str | None = Field(
         default=None, max_length=128, description="관리자(role=2) 초대코드 가입 시 필수 2차 인증 코드"
     )

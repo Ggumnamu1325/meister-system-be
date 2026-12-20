@@ -510,12 +510,14 @@ class InMemoryDBState:
             {"notification_id": 2, "recipient_uuid": "33333333-3333-3333-3333-333333333333", "is_read": True},
         ]
         self.system_audit_logs: list[dict[str, Any]] = []
+        self.user_policy_consents: list[dict[str, Any]] = []
         self.fail_on_academic_record_insert: bool = False
 
     def snapshot(self) -> dict[str, Any]:
         return copy.deepcopy(
             {
                 "users": self.users,
+                "user_policy_consents": self.user_policy_consents,
                 "teachers": self.teachers,
                 "students": self.students,
                 "student_academic_records": self.student_academic_records,
@@ -746,6 +748,29 @@ class FakeCursor:
                 }
             )
             self.rowcount = 1
+            return
+
+        if norm_upper.startswith("INSERT INTO USER_POLICY_CONSENTS"):
+            next_id = max([c["consent_id"] for c in db.user_policy_consents], default=0) + 1
+            db.user_policy_consents.append(
+                {
+                    "consent_id": next_id,
+                    "user_uuid": params[0],
+                    "policy_type": "TERMS",
+                    "policy_version": params[1],
+                    "agreed": True,
+                }
+            )
+            db.user_policy_consents.append(
+                {
+                    "consent_id": next_id + 1,
+                    "user_uuid": params[2],
+                    "policy_type": "PRIVACY",
+                    "policy_version": params[3],
+                    "agreed": True,
+                }
+            )
+            self.rowcount = 2
             return
 
         if norm_upper.startswith("INSERT INTO STUDENTS"):

@@ -252,6 +252,10 @@ async def test_register_single_transaction_and_bug9_rollback(
             "name": "만료자",
             "email": "newstu00@bssm.hs.kr",
             "register_token": tok0,
+            "terms_agreed": True,
+            "terms_version": "2026-12-21",
+            "privacy_agreed": True,
+            "privacy_version": "2026-12-21",
         },
     )
     assert r_exp.status_code == 404
@@ -268,10 +272,15 @@ async def test_register_single_transaction_and_bug9_rollback(
             "name": "신규생",
             "email": "newstu01@bssm.hs.kr",
             "register_token": tok1_fail,
+            "terms_agreed": True,
+            "terms_version": "2026-12-21",
+            "privacy_agreed": True,
+            "privacy_version": "2026-12-21",
         },
     )
     assert r_fail.status_code == 500
     assert not any(u["id"] == "newstu01" for u in db_state.users)
+    assert db_state.user_policy_consents == []
     assert db_state.invitations[0]["is_used"] is False and db_state.invitations[0]["used_count"] == 0
 
     # Reusing consumed register_token -> 401
@@ -285,6 +294,10 @@ async def test_register_single_transaction_and_bug9_rollback(
             "name": "신규생",
             "email": "newstu01@bssm.hs.kr",
             "register_token": tok1_fail,
+            "terms_agreed": True,
+            "terms_version": "2026-12-21",
+            "privacy_agreed": True,
+            "privacy_version": "2026-12-21",
         },
     )
     assert r_reuse_tok.status_code == 401
@@ -300,11 +313,20 @@ async def test_register_single_transaction_and_bug9_rollback(
             "name": "신규생",
             "email": "newstu01@bssm.hs.kr",
             "register_token": tok1_ok,
+            "terms_agreed": True,
+            "terms_version": "2026-12-21",
+            "privacy_agreed": True,
+            "privacy_version": "2026-12-21",
         },
     )
     assert r_ok.status_code == 201
     assert db_state.invitations[0]["is_used"] is True
-    assert any(u["id"] == "newstu01" for u in db_state.users)
+    created_user = next(u for u in db_state.users if u["id"] == "newstu01")
+    consents = [c for c in db_state.user_policy_consents if c["user_uuid"] == created_user["uuid"]]
+    assert {(c["policy_type"], c["policy_version"]) for c in consents} == {
+        ("TERMS", "2026-12-21"),
+        ("PRIVACY", "2026-12-21"),
+    }
     created_stu = next(s for s in db_state.students if s["email"] == "newstu01@bssm.hs.kr")
     created_rec = next(r for r in db_state.student_academic_records if r["student_id"] == created_stu["student_id"])
     assert (created_rec["grade"], created_rec["class"], created_rec["number"]) == (0, 0, 0)
@@ -335,6 +357,10 @@ async def test_register_single_transaction_and_bug9_rollback(
             "name": "무연도",
             "email": "newstu02@bssm.hs.kr",
             "register_token": tok2,
+            "terms_agreed": True,
+            "terms_version": "2026-12-21",
+            "privacy_agreed": True,
+            "privacy_version": "2026-12-21",
         },
     )
     assert r_null_yr.status_code == 201
@@ -351,6 +377,10 @@ async def test_register_single_transaction_and_bug9_rollback(
                 "name": "제한자",
                 "email": f"rluser{idx}@bssm.hs.kr",
                 "register_token": "invalid-tok",
+                "terms_agreed": True,
+                "terms_version": "2026-12-21",
+                "privacy_agreed": True,
+                "privacy_version": "2026-12-21",
             },
         )
         if resp.status_code == 429:

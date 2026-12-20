@@ -623,9 +623,15 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
     "id": "newstudent01",
     "password": "Password123!",
     "name": "이학생",
-    "email": "newstudent01@bssm.hs.kr"
+    "email": "newstudent01@bssm.hs.kr",
+    "register_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.register_token_sample",
+    "terms_agreed": true,
+    "terms_version": "2026-12-21",
+    "privacy_agreed": true,
+    "privacy_version": "2026-12-21"
   }
   ```
+- **동의 이력 저장**: 단일 트랜잭션 내에서 `user_policy_consents` 테이블에 `TERMS`, `PRIVACY` 각 1건씩 기록 (`terms_agreed` / `privacy_agreed`는 `true` 필수)
 - **Response Body (`201 Created`)**:
   ```json
   {

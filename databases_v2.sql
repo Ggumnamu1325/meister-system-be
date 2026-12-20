@@ -160,6 +160,19 @@ CREATE TABLE password_reset_tokens
   PRIMARY KEY (token_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT '비밀번호 찾기/재설정 토큰 관리 테이블';
 
+CREATE TABLE user_policy_consents
+(
+  consent_id     BIGINT                   NOT NULL AUTO_INCREMENT COMMENT '동의 이력 ID',
+  user_uuid      VARCHAR(36)              NOT NULL COMMENT '유저 UUID',
+  policy_type    ENUM('TERMS', 'PRIVACY') NOT NULL COMMENT '문서 유형 (이용약관 / 개인정보처리방침)',
+  policy_version VARCHAR(20)              NOT NULL COMMENT '동의한 문서 버전 또는 시행일',
+  agreed         BOOL                     NOT NULL DEFAULT TRUE COMMENT '동의 여부',
+  agreed_at      DATETIME                 NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '동의 시각',
+  PRIMARY KEY (consent_id),
+  UNIQUE KEY uq_user_policy_version (user_uuid, policy_type, policy_version),
+  KEY idx_user_policy_consents_user (user_uuid)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT '사용자 약관·개인정보 동의 이력 테이블';
+
 CREATE TABLE invitations
 (
   invitation_id   INT          NOT NULL AUTO_INCREMENT COMMENT '초대 코드 고유 ID',
@@ -676,6 +689,12 @@ ALTER TABLE users
 
 ALTER TABLE password_reset_tokens
   ADD CONSTRAINT FK_users_TO_password_reset_tokens
+    FOREIGN KEY (user_uuid)
+    REFERENCES users (uuid)
+    ON DELETE CASCADE;
+
+ALTER TABLE user_policy_consents
+  ADD CONSTRAINT FK_users_TO_user_policy_consents
     FOREIGN KEY (user_uuid)
     REFERENCES users (uuid)
     ON DELETE CASCADE;
