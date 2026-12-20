@@ -33,3 +33,32 @@ def test_duplicate_names_and_strict_grade_zero():
         calc(areas, rows, [], thresholds_by_area=cuts, strict_thresholds=True)
     cuts = {(i, 0): value for (i, _), value in cuts.items()}
     assert calc(areas, rows, [], thresholds_by_area=cuts, strict_thresholds=True)["totalScore"] == 450
+
+
+@pytest.mark.parametrize("status", [1, 2, 4, 5, 6])
+def test_unrecognized_rows_do_not_override_approved_metadata(status):
+    areas = [{"area_id": 1, "name": "전문기술역량", "max_score": 270}]
+    approved = {"area_id": 1, "item_id": 1, "item_name": "자격증", "status_code": 3,
+                "granted_score": 40, "item_max_score": 100}
+    other = dict(approved, status_code=status, item_max_score=10)
+    for rows in ([other, approved], [approved, other]):
+        assert calc(areas, rows, [])["totalScore"] == 40
+
+
+@pytest.mark.parametrize("groups", [None, {99: {"name": "다른 그룹", "max_score": 100}}])
+def test_cumulative_groups_compare_names_instead_of_yearly_ids(groups):
+    areas = [{"area_id": 1, "name": "전문기술역량", "max_score": 270}]
+    rows = [{"area_id": 1, "item_id": i, "item_name": "자격증", "status_code": 3,
+             "granted_score": 20, "group_id": i, "group_name": "자격증 그룹"}
+            for i in (1, 2)]
+    assert calc(areas, rows, [], item_groups=groups)["totalScore"] == 40
+
+
+def test_numeric_caps_compare_decimal_values():
+    from decimal import Decimal
+
+    areas = [{"area_id": 1, "name": "전문기술역량", "max_score": 270}]
+    rows = [{"area_id": 1, "item_id": i, "item_name": "자격증", "status_code": 3,
+             "granted_score": 20, "item_max_score": cap}
+            for i, cap in [(1, Decimal("50.1")), (2, 50.1)]]
+    assert calc(areas, rows, [])["totalScore"] == 40

@@ -701,7 +701,7 @@ def calculate_student_certification(
         else:
             item_key = iid
 
-        if item_key:
+        if item_key and st_code in (3, 7, 8):
             prev_meta = area_item_meta.get(item_key)
             if prev_meta is None:
                 area_item_meta[item_key] = {
@@ -709,6 +709,7 @@ def calculate_student_certification(
                     "item_max_score": item_max,
                     "rule_config": sub.get("rule_config"),
                     "group_id": group_id,
+                    "group_name": str(sub.get("group_name") or (item_groups or {}).get(group_id, {}).get("name") or "").strip(),
                     "max_count_per_year": max_count_per_year,
                     "max_score_per_grade": max_score_per_grade,
                 }
@@ -716,12 +717,18 @@ def calculate_student_certification(
                 if is_cumulative:
                     incoming = {
                         "scoring_type": sc_type, "item_max_score": item_max,
-                        "rule_config": sub.get("rule_config"), "group_id": group_id,
+                        "rule_config": sub.get("rule_config"),
+                        "group_name": str(sub.get("group_name") or (item_groups or {}).get(group_id, {}).get("name") or "").strip(),
                         "max_count_per_year": max_count_per_year, "max_score_per_grade": max_score_per_grade,
                     }
                     for key, value in incoming.items():
                         previous = prev_meta.get(key)
-                        equal = (parse_rule_config(previous) == parse_rule_config(value)) if key == "rule_config" else previous == value
+                        if key == "rule_config":
+                            equal = parse_rule_config(previous) == parse_rule_config(value)
+                        elif key in ("item_max_score", "max_count_per_year", "max_score_per_grade"):
+                            equal = previous is None or value is None or to_decimal(previous) == to_decimal(value)
+                        else:
+                            equal = previous == value
                         if previous is not None and value is not None and not equal:
                             raise AppException(ErrorCode.CONFLICT, "연도별 항목 기준이 달라 누적 기준을 확인해야 합니다.")
                 if prev_meta.get("item_max_score") is None and item_max is not None:
