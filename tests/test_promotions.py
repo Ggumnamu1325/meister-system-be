@@ -8,6 +8,7 @@ import pytest
 from asyncmy.errors import IntegrityError
 from openpyxl import Workbook
 from pydantic import ValidationError
+from starlette.formparsers import MultiPartException
 from starlette.requests import Request
 
 from core import middleware
@@ -157,6 +158,7 @@ async def test_upload_sessions_and_limits(monkeypatch, db_conn, redis_wrapper):
         response = await client.post(UPLOAD, headers=headers(db_conn, "student21"), **payload)
         assert response.status_code == 403 and events == ["acquire", "release"]
         events.clear()
+        payload["data"]["metadata"] = "x" * 256
         response = await client.post(UPLOAD, headers=headers(db_conn), **payload)
         assert response.status_code == 200, response.text
         assert events == ["acquire", "release", "form", "parse", "acquire", "write", "release"]
@@ -236,3 +238,48 @@ def test_roster_integral_floats_and_timeout(monkeypatch):
     monkeypatch.setattr(promotion_roster, "monotonic", iter([0, 1, 11]).__next__)
     with pytest.raises(AppException, match="제한 시간"):
         parse_roster(output.getvalue())
+
+
+@pytest.mark.security
+async def test_invalid_multipart_returns_validation_error(monkeypatch, db_conn, redis_wrapper):
+    async def session():
+        yield db_conn
+
+    def reject(*args, **kwargs):
+        raise MultiPartException("private parser details")
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("잘못된 multipart 요청은 XLSX 파싱 및 저장 전에 거부해야 합니다.")
+
+    monkeypatch.setattr(routes, "get_db", session)
+    monkeypatch.setitem(app.dependency_overrides, get_db, forbidden)
+    monkeypatch.setitem(app.dependency_overrides, get_redis, lambda: redis_wrapper)
+    monkeypatch.setattr(routes, "parse_roster", forbidden)
+    auth = headers(db_conn)
+    file = ("file", ("roster.xlsx", b"test"))
+    year = ("target_year", (None, "2027"))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        for fields in (
+            [file, year, year],
+            [file, file, year],
+            [file, year, ("meta", (None, "x" * 4097))],
+            [file, year] + [(f"meta{i}", (None, "x")) for i in range(8)],
+        ):
+            response = await client.post(UPLOAD, headers=auth, files=fields)
+            assert response.status_code == 400 and response.json()["code"] == "VALIDATION_ERROR"
+        response = await client.post(UPLOAD, headers={**auth, "Content-Type": "multipart/form-data"}, content=b"broken")
+        assert response.status_code == 400 and response.json()["code"] == "VALIDATION_ERROR"
+        monkeypatch.setattr(Request, "form", reject)
+        response = await client.post(UPLOAD, headers=auth, files=[file, year])
+        assert response.status_code == 400 and response.json()["code"] == "VALIDATION_ERROR"
+        assert "private parser details" not in response.text
+
+
+def test_promotion_migration_chain():
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    versions = ScriptDirectory.from_config(Config("alembic.ini"))
+    assert len(versions.get_heads()) == 1
+    assert versions.get_revision("0004_promotions").down_revision == "0003_partc_criteria_imports"
+    assert versions.get_revision("0003_partc_criteria_imports").down_revision == "0002_years"

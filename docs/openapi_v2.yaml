@@ -7314,6 +7314,7 @@ paths:
       - Part D - Admin Ops & AI
       summary: '진급 Step 2: 반편성 엑셀 업로드'
       description: 관리자 인증 후 최대 51 MiB의 요청 본문에서 명단을 읽고, 학생 고유번호로 매칭하여 roster_token을 발급합니다.
+        파일 1개와 일반 필드 최대 8개(각 4 KiB)를 허용합니다. file과 target_year는 각각 한 번만 전달합니다.
       requestBody:
         required: true
         content:

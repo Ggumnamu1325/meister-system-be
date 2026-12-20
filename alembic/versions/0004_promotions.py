@@ -4,8 +4,8 @@ import sqlalchemy as sa
 
 from alembic import context, op
 
-revision = "0003_promotions"
-down_revision = "0002_years"
+revision = "0004_promotions"
+down_revision = "0003_partc_criteria_imports"
 branch_labels = None
 depends_on = None
 

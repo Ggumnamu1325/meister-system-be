@@ -29,6 +29,17 @@ async def test_promotion_flow(mysql_conn, monkeypatch):
         await cur.execute("INSERT INTO academic_years(year,status,is_activated) VALUES (2026,'ACTIVE',TRUE)")
         year = cur.lastrowid
         await seed(cur, year)
+        await cur.execute(
+            """INSERT INTO merit_rules(year_id,rule_code,type,category,title,description,default_points)
+            VALUES (%s,'MR-01','MERIT','기본','봉사','특별 활동 기준',2)""",
+            (year,),
+        )
+        await cur.execute(
+            """INSERT INTO volunteer_criteria
+            (year_id,weekday_daily_cap_hours,weekday_max_special_cap_hours,holiday_daily_cap_hours,assistant_semester_cap_hours)
+            VALUES (%s,1,4,6,12)""",
+            (year,),
+        )
         await cur.execute("INSERT INTO teachers(name,email) VALUES ('교사','teacher@example.org')")
         teacher = cur.lastrowid
         await cur.execute("""INSERT INTO students(student_uid,uuid,name,email,admission_year)
@@ -62,6 +73,17 @@ async def test_promotion_flow(mysql_conn, monkeypatch):
     args = (mysql_conn, actor)
     prep = Prepare(source_year=2026, target_year=2027)
     assert (await promotions.prepare(*args, prep, None)).status == "GRACE_PERIOD"
+    async with mysql_conn.cursor() as cur:
+        await cur.execute("SELECT year_id FROM academic_years WHERE year=2027")
+        target = (await cur.fetchone())[0]
+        await cur.execute("SELECT description FROM merit_rules WHERE year_id=%s", (target,))
+        assert await cur.fetchone() == ("특별 활동 기준",)
+        await cur.execute(
+            """SELECT graduation_goal_hours,weekday_daily_cap_hours,weekday_max_special_cap_hours,
+            holiday_daily_cap_hours,assistant_semester_cap_hours FROM volunteer_criteria WHERE year_id=%s""",
+            (target,),
+        )
+        assert await cur.fetchone() == (85, 1, 4, 6, 12)
     with pytest.raises(AppException) as conflict:
         await promotions.prepare(*args, prep, None)
     assert conflict.value.status_code == 409
@@ -95,6 +117,22 @@ async def test_promotion_flow(mysql_conn, monkeypatch):
             }
         ],
     )
+    async with mysql_conn.cursor() as cur:
+        await cur.execute("INSERT INTO teachers(name,email) VALUES ('이전 담임','other@example.org')")
+        previous = cur.lastrowid
+        grant = """INSERT INTO teacher_delegated_permissions(teacher_id,permission_code,granted_by_uuid)
+            VALUES (%s,'BATCH_CONFIRM',%s)"""
+        await cur.execute(grant, (previous, actor.uuid))
+    with pytest.raises(AppException) as missing:
+        await promotions.reassign(*args, mapping, None)
+    assert missing.value.status_code == 400
+    async with mysql_conn.cursor() as cur:
+        await cur.execute(
+            "SELECT teacher_mappings FROM promotion_batches WHERE roster_hash=%s",
+            (promotions.digest(body.roster_token),),
+        )
+        assert await cur.fetchone() == (None,)
+        await cur.execute("DELETE FROM teacher_delegated_permissions WHERE teacher_id=%s", (previous,))
     await promotions.reassign(*args, mapping, None)
     with pytest.raises(AppException) as incomplete:
         await promotions.confirm(*args, body, None)
@@ -112,8 +150,14 @@ async def test_promotion_flow(mysql_conn, monkeypatch):
     assert changed.value.status_code == 409
     async with mysql_conn.cursor() as cur:
         await cur.execute("UPDATE student_academic_records SET number=1 WHERE student_id=%s", (graduate,))
-        await cur.execute("SELECT year_id FROM academic_years WHERE year=2027")
-        target = (await cur.fetchone())[0]
+        await cur.execute(grant, (previous, actor.uuid))
+    with pytest.raises(AppException) as changed_grants:
+        await promotions.confirm(*args, body, None)
+    assert changed_grants.value.status_code == 400
+    async with mysql_conn.cursor() as cur:
+        await cur.execute("SELECT teacher_id FROM teacher_delegated_permissions")
+        assert await cur.fetchone() == (previous,)
+        await cur.execute("DELETE FROM teacher_delegated_permissions WHERE teacher_id=%s", (previous,))
         await cur.execute("UPDATE area_grade_thresholds SET b_threshold_pct=80 WHERE year_id=%s", (target,))
     with pytest.raises(AppException) as invalid:
         await promotions.confirm(*args, body, None)
@@ -156,8 +200,6 @@ async def test_promotion_flow(mysql_conn, monkeypatch):
             VALUES (%s,%s,'GRADUATION_FINAL',JSON_OBJECT())""",
             (graduate, admission),
         )
-        await cur.execute("INSERT INTO teachers(name,email) VALUES ('이전 담임','other@example.org')")
-        previous = cur.lastrowid
         await cur.executemany(
             """INSERT INTO teacher_yearly_assignments(teacher_id,year_id,position,grade,`class`)
             VALUES (%s,%s,'정담임',2,3)""",

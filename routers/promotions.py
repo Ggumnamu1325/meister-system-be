@@ -5,8 +5,11 @@ from asyncmy.errors import MySQLError
 from fastapi import APIRouter, Depends, Path, Request
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import TypeAdapter, ValidationError
+from python_multipart.exceptions import FormParserError
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.formparsers import MultiPartException
 
 from core.authorization import Actor, _require_access_credentials, get_current_user, require_admin
 from core.database import get_db, get_redis
@@ -79,7 +82,18 @@ async def read_roster(
     await check_rate_limit(redis, f"rl:promotions:upload:{actor.uuid}", limit=6, window_seconds=60)
     if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "multipart/form-data":
         raise AppException(ErrorCode.VALIDATION_ERROR, "multipart/form-data 형식으로 업로드하세요.")
-    async with request.form(max_files=1, max_fields=1, max_part_size=64) as form:
+    try:
+        form = await request.form(max_files=1, max_fields=8, max_part_size=4096)
+    except StarletteHTTPException as exc:
+        # Starlette converts multipart failures to HTTP 400 when an app is in scope.
+        if exc.status_code != 400:
+            raise
+        raise AppException(ErrorCode.VALIDATION_ERROR, "반편성 업로드 형식과 필드 제한을 확인하세요.") from exc
+    except (MultiPartException, FormParserError) as exc:
+        raise AppException(ErrorCode.VALIDATION_ERROR, "반편성 업로드 형식과 필드 제한을 확인하세요.") from exc
+    try:
+        if len(form.getlist("target_year")) != 1 or len(form.getlist("file")) != 1:
+            raise AppException(ErrorCode.VALIDATION_ERROR, "대상 학년도와 파일은 각각 한 번만 지정하세요.")
         try:
             year = YEAR_ADAPTER.validate_python(form.get("target_year"))
         except ValidationError as exc:
@@ -92,6 +106,8 @@ async def read_roster(
         data = await file.read(MAX_ROSTER_BYTES + 1)
         if len(data) > MAX_ROSTER_BYTES:
             raise AppException(ErrorCode.FILE_TOO_LARGE)
+    finally:
+        await form.close()
     return year, await run_in_threadpool(parse_roster, data)
 
 

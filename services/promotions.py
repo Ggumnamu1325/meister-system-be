@@ -268,13 +268,22 @@ async def review(conn, actor, student_id, body, ip):
     return Reviewed(student_id=student_id, enrollment_status=body.enrollment_status, reason=body.reason)
 
 
-async def check_teachers(cur, body):
+async def validate_teacher_mappings(cur, body):
     await cur.execute("""SELECT t.teachers_id FROM teachers t LEFT JOIN users u ON t.uuid=u.uuid
         WHERE COALESCE(t.is_deleted,FALSE)=FALSE AND (t.uuid IS NULL OR (u.role=1 AND u.is_deleted=FALSE))
         FOR UPDATE""")
     ids = {row["teachers_id"] for row in await cur.fetchall()}
     if any(m.teacher_id not in ids for m in body.mappings):
         raise AppException(ErrorCode.VALIDATION_ERROR, "유효하지 않은 교사입니다.")
+
+    # Delegations have no year column. Require an explicit decision for every current grant.
+    await cur.execute("""SELECT d.teacher_id FROM teacher_delegated_permissions d
+        JOIN teachers t ON t.teachers_id=d.teacher_id LEFT JOIN users u ON t.uuid=u.uuid
+        WHERE COALESCE(t.is_deleted,FALSE)=FALSE AND (t.uuid IS NULL OR (u.role=1 AND u.is_deleted=FALSE))
+        FOR UPDATE""")
+    granted = {row["teacher_id"] for row in await cur.fetchall()}
+    if granted - {m.teacher_id for m in body.mappings}:
+        raise AppException(ErrorCode.VALIDATION_ERROR, "기존 위임 권한 보유자의 배정을 확인하세요.")
 
 
 async def reassign(conn, actor, body, ip):
@@ -284,7 +293,7 @@ async def reassign(conn, actor, body, ip):
         batch, _, _ = await get_batch(cur, actor, body.target_year)
         if not batch["previewed_at"]:
             raise AppException(ErrorCode.VALIDATION_ERROR)
-        await check_teachers(cur, body)
+        await validate_teacher_mappings(cur, body)
         await cur.execute(
             "UPDATE promotion_batches SET teacher_mappings=%s WHERE batch_id=%s",
             (body.model_dump_json(), batch["batch_id"]),
@@ -293,15 +302,7 @@ async def reassign(conn, actor, body, ip):
 
 
 async def apply_teachers(cur, actor, target, body):
-    await check_teachers(cur, body)
-    # Delegations have no year column. Require an explicit decision for every current grant.
-    await cur.execute("""SELECT d.teacher_id FROM teacher_delegated_permissions d
-        JOIN teachers t ON t.teachers_id=d.teacher_id LEFT JOIN users u ON t.uuid=u.uuid
-        WHERE COALESCE(t.is_deleted,FALSE)=FALSE AND (t.uuid IS NULL OR (u.role=1 AND u.is_deleted=FALSE))
-        FOR UPDATE""")
-    granted = {row["teacher_id"] for row in await cur.fetchall()}
-    if granted - {m.teacher_id for m in body.mappings}:
-        raise AppException(ErrorCode.VALIDATION_ERROR, "기존 위임 권한 보유자의 배정을 확인하세요.")
+    await validate_teacher_mappings(cur, body)
     # 대상 연도에서 교체되는 담임 직책만 비활성화합니다. 이전 연도 유예 심사 권한은 유지합니다.
     for m in body.mappings:
         if m.grade is not None:
