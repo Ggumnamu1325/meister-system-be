@@ -41,6 +41,7 @@ CREATE TABLE certification_areas
   year_id       INT          NOT NULL COMMENT '대상 학년도(기수) ID',
   grade         TINYINT      NOT NULL DEFAULT 0 COMMENT '대상 학년 (0: 3년 누적 공통, 1~3: 학년별 영역 — Bug 5 학년 분리 집계 지원)',
   name          VARCHAR(60)  NOT NULL COMMENT '인증 영역',
+  description   TEXT         NULL COMMENT '영역 설명',
   ratio_pct     DECIMAL(5,2) NULL     COMMENT '영역 배점 비율 (%)',
   max_score     DECIMAL(6,2) NOT NULL COMMENT '영역 3년 누적 최대 배점',
   display_order TINYINT      NOT NULL DEFAULT 0 COMMENT '화면 표시 순서',

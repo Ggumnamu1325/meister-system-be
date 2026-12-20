@@ -1331,6 +1331,7 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
 
 
 ### [YRC-06] 영역 정보 수정
+- 호환 입력: `weight`와 OpenAPI의 `ratio`는 같은 백분율이며 함께 보내면 값이 같아야 합니다. `max_score`도 지원합니다. 비율·만점 변경은 같은 학년의 5영역 합계 100%·900점을 유지해야 합니다. 설명은 `0003_area_description` 마이그레이션으로 저장하며 기준 복제에도 보존됩니다.
 - **Method & Path**: `PATCH /api/v2/criteria/areas/{area_id}`
 - **인가(RBAC)**: 관리자 전용
 - **Path Parameters**:
