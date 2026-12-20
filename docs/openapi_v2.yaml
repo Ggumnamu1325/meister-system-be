@@ -851,6 +851,13 @@ components:
           enum:
           - FIXED
           - TIERED_DECAY
+          - TIERED_PASS
+          - LOOKUP_TABLE
+          - HOURLY_ACCUMULATED
+          - COUNT_BASED
+          - WEIGHTED_SUM
+          - PERCENTILE_RANK
+          - MANUAL_RUBRIC
           - COUNT_MULTIPLY
           - SCORE_BRACKET
           - LEVEL_BASE
