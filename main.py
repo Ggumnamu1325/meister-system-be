@@ -4,12 +4,14 @@ main.py - 부산소프트웨어마이스터고등학교 마이스터 역량인�
 
 from __future__ import annotations
 
+import importlib
 import logging
 import os
+import pkgutil
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import Depends, FastAPI
+from fastapi import APIRouter, Depends, FastAPI
 
 import routers
 from core.circuit_breaker import StrictRedisWrapper
@@ -17,13 +19,7 @@ from core.config import get_settings
 from core.database import close_pools, get_db, get_redis, init_pools
 from core.exceptions import AppException, ErrorCode
 from core.middleware import RequestIdLogFilter, register_exception_handlers, register_middlewares
-from routers import auth_router, system_router, uploads_router
 from schemas.common import SrFormat, now_kst_iso
-
-# isort: split
-# Part B — 평가 기준 복제
-from routers.criteria_copy import router as criteria_copy_router
-from routers.submission_tickets import router as submission_tickets_router
 
 
 @asynccontextmanager
@@ -57,13 +53,20 @@ register_exception_handlers(app)
 logging.getLogger("meister").addFilter(RequestIdLogFilter())
 
 
-def _register_years_router() -> None:
-    from routers.years import router
-
-    app.include_router(router, prefix="/api/v2")
-
-
-_register_years_router()
+def _register_api_routers(target_app: FastAPI) -> None:
+    """`routers/` 패키지의 모든 APIRouter(`router`, `*_router`)를 자동 탐색해 등록합니다."""
+    seen_ids: set[int] = set()
+    for module_info in sorted(pkgutil.iter_modules(routers.__path__), key=lambda item: item.name):
+        if module_info.name.startswith("_"):
+            continue
+        module = importlib.import_module(f"routers.{module_info.name}")
+        for attr_name, attr_val in vars(module).items():
+            if not (attr_name == "router" or attr_name.endswith("_router")):
+                continue
+            if not isinstance(attr_val, APIRouter) or id(attr_val) in seen_ids:
+                continue
+            seen_ids.add(id(attr_val))
+            target_app.include_router(attr_val, prefix="/api/v2")
 
 
 @app.get("/health", tags=["Platform"])
@@ -74,15 +77,6 @@ async def health_check() -> dict[str, Any]:
         message="서버가 정상 동작 중입니다.",
         metadata={"server_time": now_kst_iso()},
     ).model_dump()
-
-
-def _register_thresholds_router() -> None:
-    from routers.thresholds import router
-
-    app.include_router(router, prefix="/api/v2")
-
-
-_register_thresholds_router()
 
 
 @app.get("/health/ready", tags=["Platform"])
@@ -109,11 +103,4 @@ async def readiness_check(
     ).model_dump()
 
 
-app.include_router(auth_router, prefix="/api/v2")
-app.include_router(criteria_copy_router, prefix="/api/v2")
-app.include_router(submission_tickets_router, prefix="/api/v2")
-app.include_router(uploads_router, prefix="/api/v2")
-app.include_router(system_router, prefix="/api/v2")
-app.include_router(routers.volunteer_plans_router, prefix="/api/v2")
-
-app.include_router(routers.volunteer_records_router, prefix="/api/v2")
+_register_api_routers(app)
