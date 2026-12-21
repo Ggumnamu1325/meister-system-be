@@ -42,7 +42,8 @@ async def delete_submission(conn, actor, submission_id, version, request):
             if row["version"] != version:
                 await assert_optimistic_lock(conn, "submissions", "submission_id", submission_id, version, 0)
             if actor.role == "admin" and row["data_source"] == "TEACHER_DIRECT" and row["registered_by_uuid"]:
-                await cur.execute("SELECT is_deleted FROM teachers WHERE uuid=%s FOR SHARE", (row["registered_by_uuid"],))
+                await cur.execute("""SELECT COALESCE(t.is_deleted,FALSE) OR COALESCE(u.is_deleted,FALSE) AS is_deleted
+                FROM teachers t LEFT JOIN users u ON u.uuid=t.uuid WHERE t.uuid=%s FOR SHARE""", (row["registered_by_uuid"],))
                 grantor = await cur.fetchone()
                 if grantor is not None and not grantor["is_deleted"]:
                     raise AppException(ErrorCode.FORBIDDEN, "부여 교사에게 삭제 권한이 있으며 관리자에게 이관되지 않았습니다.")
