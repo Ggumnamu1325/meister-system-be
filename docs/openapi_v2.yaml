@@ -6768,18 +6768,29 @@ paths:
           application/json:
             schema:
               type: object
+              additionalProperties: false
               properties:
                 area_id:
                   type: integer
+                  minimum: 1
+                  maximum: 2147483647
                   example: 2
                 name:
                   type: string
+                  minLength: 1
+                  maxLength: 100
+                  pattern: "\\S"
                   example: 2026 산학협력 특별 해커톤 멘토링 우수
                 max_score:
                   type: number
+                  exclusiveMinimum: 0
+                  maximum: 999.99
+                  multipleOf: 0.01
                   example: 20.0
                 target_grade:
                   type: integer
+                  minimum: 0
+                  maximum: 3
                   nullable: true
                   example: 2
               required:
@@ -6800,6 +6811,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '429':
+          description: 교사별 분당 20회 요청 제한
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
   /criteria/items/{item_id}:
