@@ -1,0 +1,74 @@
+"""Deterministic flags for manual review. No automatic sanctions or grade changes."""
+
+
+async def audit(cur, year_id, body):
+    await cur.execute(
+        """SELECT b.submission_id,s.name student_name,i.name item_name,t.name reviewer_name,
+        i.max_score,b.granted_score,i.is_active,b.status_code,
+        TIMESTAMPDIFF(MICROSECOND,b.created_at,b.reviewed_at) elapsed,
+        COUNT(*) OVER (PARTITION BY COALESCE(NULLIF(b.file_path,''),NULLIF(b.link_url,''),CONCAT('#',b.submission_id))) copies
+        FROM submissions b JOIN evaluation_items i ON i.item_id=b.item_id
+        JOIN certification_areas a ON a.area_id=i.area_id JOIN students s ON s.student_id=b.student_id
+        LEFT JOIN teachers t ON t.teachers_id=b.reviewer_id
+        WHERE COALESCE(b.activity_year_id,a.year_id)=%s AND COALESCE(b.is_deleted,0)=0
+        AND COALESCE(s.is_deleted,0)=0 AND (s.retention_until IS NULL OR s.retention_until>=CURDATE())
+        ORDER BY b.submission_id""",
+        (year_id,),
+    )
+    rows = await cur.fetchall()
+    flags = []
+
+    def flag(row, kind, confidence, reason):
+        if confidence >= body.threshold:
+            flags.append(
+                {
+                    "type": kind,
+                    "submission_id": row["submission_id"],
+                    "student_name": row["student_name"],
+                    "item_name": row["item_name"],
+                    "reason": reason,
+                    "reviewer_name": row["reviewer_name"],
+                    "confidence": confidence,
+                }
+            )
+
+    for row in rows:
+        if row["copies"] > 1:
+            flag(row, "DUPLICATE_EVIDENCE", 0.85, "같은 파일 경로나 링크가 반복됐습니다.")
+        if row["status_code"] not in (3, 7, 8):
+            continue
+        if row["max_score"] is not None and (row["granted_score"] or 0) > row["max_score"]:
+            flag(row, "EXCEEDED_MAX_SCORE", 1.0, "부여 점수가 항목 만점을 초과했습니다.")
+        if not row["is_active"]:
+            flag(row, "INACTIVE_ITEM", 0.9, "현재 비활성인 항목의 승인 기록입니다.")
+        if row["elapsed"] is not None and 0 <= row["elapsed"] <= 3000000:
+            flag(row, "RAPID_APPROVAL", 0.92, "제출 후 3초 이내 승인됐습니다.")
+    await cur.execute(
+        """SELECT NULL submission_id,s.name student_name,'상벌점' item_name,t.name reviewer_name
+        FROM merits m JOIN students s ON m.student_id=s.student_id JOIN teachers t ON t.teachers_id=m.teachers_id
+        WHERE m.year_id=%s AND COALESCE(m.is_deleted,0)=0 AND COALESCE(s.is_deleted,0)=0
+        AND (s.retention_until IS NULL OR s.retention_until>=CURDATE())
+        GROUP BY m.student_id,s.name,m.teachers_id,t.name,m.type,m.occurred_at
+        HAVING COUNT(*)>=2 AND SUM(ABS(m.points))>=20 ORDER BY m.student_id,m.teachers_id,m.occurred_at""",
+        (year_id,),
+    )
+    groups = await cur.fetchall()
+    for group in groups:
+        flag(
+            group,
+            "EXCESSIVE_POINTS",
+            0.8,
+            "동일 교사가 하루에 같은 학생에게 같은 유형의 상벌점을 여러 건, 합계 20점 이상 부여했습니다.",
+        )
+    flags.sort(key=lambda f: -f["confidence"])
+    total = len(rows) + len(groups)
+    distinct = len({f["submission_id"] for f in flags if f["submission_id"] is not None}) + sum(
+        f["submission_id"] is None for f in flags
+    )
+    return {
+        "year": body.year,
+        "risk_score": round(distinct * 100 / max(total, 1), 2),
+        "anomaly_count": len(flags),
+        "anomalies": flags[: body.limit],
+        "audit_analysis": f"증빙 {len(rows)}건 및 상벌점을 점검했습니다. 검토 대상 징후는 {len(flags)}건입니다. 원자료를 대조해 주세요.",
+    }
