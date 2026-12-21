@@ -197,3 +197,81 @@ async def test_role_isolation_and_fail_closed(monkeypatch, db_conn, redis_wrappe
         admin["must_change_password"] = False
         raw_redis.fail_with = TimeoutError()
         assert (await client.get("/api/v2/admin/users")).status_code == 503
+
+
+@pytest.mark.security
+async def test_stream_lease_and_revocation(redis_wrapper):
+    actor = SimpleNamespace(uuid="viewer", jti="test", iat=42, exp=4102444800)
+    for i in range(4):
+        await redis_wrapper.setex(f"partd:sse:viewer:{i}", 600, "busy")
+    response = streams.LimitedStream(iter(()), actor, redis_wrapper)
+    with pytest.raises(AppException) as error:
+        await response({}, AsyncMock(), AsyncMock())
+    assert error.value.error_code == ErrorCode.RATE_LIMIT_EXCEEDED
+    for timestamp in ("bad", "NaN", "42"):
+        await redis_wrapper.setex("user_token_revoked_at:viewer", 60, timestamp)
+        assert not await streams.alive(actor, redis_wrapper)
+    await redis_wrapper.setex("token_exempt:test", 60, "42")
+    assert await streams.alive(actor, redis_wrapper)
+
+
+@pytest.mark.security
+def test_log_arguments_exclude_credentials_and_search_terms():
+    import logging
+
+    from services.operation_logs import OperationLogFilter
+
+    for path in (
+        httpx.URL("https://open.neis.go.kr/hub/classInfo?KEY=sensitive"),
+        "/api/v2/admin/users/invitations/sensitive",
+        "/api/v2/admin/users?search=sensitive",
+        "/api/v2/notifications/stream?ticket=sensitive",
+        "/api/v2/uploads/exports/r.csv?ticket=sensitive",
+    ):
+        record = logging.LogRecord("uvicorn.access", 20, "", 0, "%s %s %d", ("GET", path, 200), None)
+        assert OperationLogFilter().filter(record)
+        assert "sensitive" not in record.getMessage()
+        assert record.getMessage().endswith(" 200")
+
+
+@pytest.mark.security
+async def test_no_export_left_on_ticket_failure(monkeypatch, tmp_path):
+    from core import storage
+
+    monkeypatch.setattr(storage, "get_settings", lambda: SimpleNamespace(UPLOAD_ROOT=str(tmp_path)))
+    monkeypatch.setattr(
+        school_exports, "create_download_ticket", AsyncMock(side_effect=AppException(ErrorCode.SERVICE_UNAVAILABLE))
+    )
+    for fmt in ("csv", "xlsx"):
+        with pytest.raises(AppException) as err:
+            await school_exports.export(SimpleNamespace(uuid="u", role="admin"), None, 2026, None, [], fmt)
+        assert err.value.error_code == ErrorCode.SERVICE_UNAVAILABLE
+    assert not any(p.is_file() for p in tmp_path.rglob("*"))
+
+
+@pytest.mark.security
+@pytest.mark.parametrize(
+    "task_type,payload", [("SCORE_RECALCULATE", {"year": 2026, "fix_anomalies": "yes"}), ("STORAGE_GC", {"dry_run": 0})]
+)
+def test_task_rejects_implicit_destructive_flags(task_type, payload):
+    with pytest.raises(ValidationError):
+        TypeAdapter(Task).validate_python({"task_type": task_type, "payload": payload})
+
+
+async def test_duplicate_evidence_independent_of_link_or_file():
+    from schemas.advice import AnomalyAudit
+    from services.anomalies import audit
+
+    sub = {
+        "submission_id": 1,
+        "student_name": "a",
+        "item_name": "b",
+        "reviewer_name": None,
+        "status_code": 1,
+        "file_copies": 1,
+        "link_copies": 2,
+    }
+    cur = AsyncMock()
+    cur.fetchall.side_effect = [[sub], []]
+    result = await audit(cur, 1, AnomalyAudit(year=2026))
+    assert result["anomalies"][0]["type"] == "DUPLICATE_EVIDENCE"

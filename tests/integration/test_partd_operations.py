@@ -2,6 +2,7 @@
 
 import base64
 from io import BytesIO
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -14,8 +15,10 @@ from core.config import get_settings
 from core.database import close_pools
 from core.security import create_access_token
 from main import app
-from services import neis, streams
+from services import account_imports, neis, streams
 from services.criteria_seed import seed
+from services.school_stats import cohort
+from services.student_annual_status import load_annual_status
 
 
 def excel(*rows):
@@ -33,11 +36,22 @@ async def test_admin_workflows(mysql_conn, monkeypatch):
     if not cfg.DATABASE_NAME.startswith("partd_test_") or cfg.AI_PROVIDER != "none":
         pytest.skip("Requires empty partd_test_* schema and disabled external AI")
     admin = str(uuid4())
+    purged = str(uuid4())
     async with mysql_conn.cursor(cursor=DictCursor) as cur:
         await cur.execute("SELECT COUNT(*) n FROM academic_years")
         assert not (await cur.fetchone())["n"]
         await cur.execute(
             "INSERT INTO users(uuid,id,password,role,must_change_password) VALUES(%s,'admin55','unused',2,0)", (admin,)
+        )
+        await cur.execute(
+            """INSERT INTO users(uuid,id,password,role,must_change_password,is_deleted)
+            VALUES(%s,'purged_test','!PURGED!',0,0,1)""",
+            (purged,),
+        )
+        await cur.execute(
+            """INSERT INTO students(uuid,student_uid,admission_year,name,email,is_deleted,enrollment_status)
+            VALUES(%s,'purged',2020,'파기완료','purged@deleted.invalid',1,'GRADUATED')""",
+            (purged,),
         )
         await cur.execute("INSERT INTO academic_years(year,status,is_activated) VALUES(2026,'ACTIVE',TRUE)")
         year = cur.lastrowid
@@ -59,6 +73,8 @@ async def test_admin_workflows(mysql_conn, monkeypatch):
                 return response.json()["data"]
 
             assert len(await call("GET", "/admin/graduates")) == 1
+            await call("PATCH", "/admin/users/" + purged + "/restore", expected=404)
+            assert (await call("GET", "/admin/users?is_deleted=true"))["total"] == 0
             invites = await call("POST", "/admin/users/invitations", expected=201, json={"role": "student", "count": 2})
             assert len(await call("GET", "/admin/users/invitations")) == 2
             await call("DELETE", "/admin/users/invitations/" + invites[0]["code"])
@@ -111,6 +127,18 @@ async def test_admin_workflows(mysql_conn, monkeypatch):
             await call("GET", "/admin/users", user, 403)
             await call("POST", "/admin/users/batch/students", t, 403, content=b"bad")
             assert (await call("GET", "/admin/overview"))["total_students"] == 2
+            async with mysql_conn.cursor(cursor=DictCursor) as cur:
+                enrolled = await cohort(mysql_conn, cur, {"year_id": year, "year": 2026})
+                for record in enrolled:
+                    single = await load_annual_status(mysql_conn, record["student_id"], 2026)
+                    assert single == {key: record[key] for key in single}
+                class_one = await cohort(mysql_conn, cur, {"year_id": year, "year": 2026}, 1, 1)
+                assert [s["student_id"] for s in class_one] == [sid]
+                await cur.execute("UPDATE evaluation_items SET is_active=FALSE WHERE item_id=%s", (item,))
+                inactive = await cohort(mysql_conn, cur, {"year_id": year, "year": 2026}, 1, 1)
+                assert inactive[0]["total_score"] == 0
+                assert (await load_annual_status(mysql_conn, sid, 2026))["total_score"] == 0
+                await mysql_conn.rollback()
             class_data = {"AY": "2026", "SD_SCHUL_CODE": "test", "GRADE": "1", "CLASS_NM": "1"}
             school = {
                 "SCHUL_NM": neis.SCHOOL,
@@ -153,6 +181,16 @@ async def test_admin_workflows(mysql_conn, monkeypatch):
             await call("POST", "/ai/admin/summary-report", json={"year": 2026})
             flags = await call("POST", "/ai/admin/audit-anomalies", json={"year": 2026})
             assert flags["anomaly_count"] == 2
+            async with mysql_conn.cursor(cursor=DictCursor) as cur:
+                await cur.execute("UPDATE submissions SET approval_stage='AWARDED' WHERE submission_id=%s", (sub,))
+                await mysql_conn.commit()
+                await call("POST", "/admin/recalculate", expected=409, json={"year": 2026, "fix_anomalies": True})
+                await cur.execute("SELECT granted_score FROM submissions WHERE submission_id=%s", (sub,))
+                assert (await cur.fetchone())["granted_score"] == 30
+                await cur.execute(
+                    "UPDATE submissions SET approval_stage='TEACHER_CONFIRMED' WHERE submission_id=%s", (sub,)
+                )
+                await mysql_conn.commit()
             recalculated = await call("POST", "/admin/recalculate", json={"year": 2026, "fix_anomalies": True})
             assert recalculated["fixed_anomalies_count"] == 1
             async with mysql_conn.cursor(cursor=DictCursor) as cur:
@@ -179,6 +217,27 @@ async def test_admin_workflows(mysql_conn, monkeypatch):
                     "POST", "/batch/tasks", expected=202, json={"task_type": job_type, "payload": job_payload}
                 )
                 assert (await call("GET", "/batch/tasks/" + job["task_id"]))["status"] == expected_status
+            # Access to a previous alert must stop once the teacher no longer has this class.
+            async with mysql_conn.cursor(cursor=DictCursor) as cur:
+                await cur.execute(
+                    """INSERT INTO merit_alert_thresholds
+                 (year_id,threshold_points,alert_level,target_roles_json,message_template)
+                 VALUES(%s,10,'WARNING',JSON_ARRAY('HOMEROOM'),'alarm')""",
+                    (year,),
+                )
+                target = f"{sid}:{year}:{cur.lastrowid}"
+                await cur.execute(
+                    """INSERT INTO notifications(recipient_uuid,category,title,message,target_type,target_id)
+                    VALUES(%s,'DEMERIT_ALERT','test','demerit','MERIT_THRESHOLD',%s)""",
+                    (t, target),
+                )
+                await mysql_conn.commit()
+                teacher_actor = SimpleNamespace(uuid=t, role_code=1)
+                assert len(await streams.notifications(teacher_actor, None)) == 1
+                await cur.execute("UPDATE teacher_yearly_assignments SET is_active=FALSE WHERE year_id=%s", (year,))
+                await mysql_conn.commit()
+                assert not await streams.notifications(teacher_actor, None)
+                await call("GET", "/admin/neis/export-record?year=2026", t, 403)
             monkeypatch.setattr(streams, "alive", AsyncMock(side_effect=[True, False]))
             events = await call("GET", "/notifications/stream", user)
             assert "hello" in events and "secret" not in events
@@ -187,5 +246,19 @@ async def test_admin_workflows(mysql_conn, monkeypatch):
             await call("PATCH", "/admin/users/" + user + "/restore")
             expired = await client.get("/api/v2/auth/me", headers={"Authorization": "Bearer " + old_token})
             assert expired.status_code == 401
+            async with mysql_conn.cursor(cursor=DictCursor) as cur:
+                await cur.execute("SELECT details FROM system_audit_logs WHERE action_type='USER_DEACTIVATE'")
+                assert "테스트" not in (await cur.fetchone())["details"]
+
+                async def disable_before_write(password):
+                    await cur.execute("UPDATE users SET is_deleted=TRUE WHERE uuid=%s", (admin,))
+                    await mysql_conn.commit()
+                    return "unused"
+
+                monkeypatch.setattr(account_imports, "hash_password", disable_before_write)
+                invitation = excel(columns, ["t03", "등록", "newteacher@example.org"])
+                await call("POST", "/admin/users/batch/teachers", expected=403, files={"file": ("t.xlsx", invitation)})
+                await cur.execute("SELECT uuid FROM users WHERE id='t03'")
+                assert not await cur.fetchone()
     finally:
         await close_pools()
