@@ -17,7 +17,10 @@ async def load_criteria_tree(conn, year, grade):
                 AND COALESCE(i.is_temporary,FALSE)=FALSE
                 AND (%s IS NULL OR COALESCE(i.target_grade,0) IN (0,%s))
             WHERE ((%s IS NULL AND y.status='ACTIVE') OR y.year=%s)
-                AND (%s IS NULL OR a.grade IN (0,%s))
+                AND a.grade=CASE WHEN EXISTS (
+                    SELECT 1 FROM certification_areas specific
+                    WHERE specific.year_id=a.year_id AND specific.grade=%s
+                ) THEN %s ELSE 0 END
             ORDER BY a.display_order,a.area_id,i.display_order,i.item_id""", (grade, grade, year, year, grade, grade),
         )
         rows = await cur.fetchall()
