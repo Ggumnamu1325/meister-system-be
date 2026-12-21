@@ -5714,12 +5714,13 @@ paths:
     get:
       tags: *id005
       summary: 증빙 제출 목록 종합 검색 (교사용 심사 목록 / 학생 본인 목록)
-      description: 권한에 따라 학생은 본인 제출물, 교사는 담당 학급 또는 심사 권한이 있는 영역의 증빙 제출물을 필터링하여 페이징
-        조회합니다.
+      description: 학생은 본인 제출물을, 교사는 실적 학년도의 담당 학급 또는 본인이 직접 부여한 제출물을 조회합니다.
       parameters:
       - $ref: '#/components/parameters/YearParam'
-      - $ref: '#/components/parameters/GradeParam'
-      - $ref: '#/components/parameters/ClassNoParam'
+      - name: student_id
+        in: query
+        schema:
+          type: integer
       - name: status_code
         in: query
         required: false
@@ -5735,11 +5736,6 @@ paths:
           - 7
           - 8
       - name: area_id
-        in: query
-        required: false
-        schema:
-          type: integer
-      - name: item_id
         in: query
         required: false
         schema:
