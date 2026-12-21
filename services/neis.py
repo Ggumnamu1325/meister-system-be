@@ -21,7 +21,7 @@ INBOX = Path("/run/meister/neis")
 
 async def fetch(resource, **params):
     key = get_settings().NEIS_API_KEY
-    if not key:
+    if not key or resource not in {"schoolInfo", "classInfo"}:
         raise AppException(ErrorCode.SERVICE_UNAVAILABLE, "나이스 조회 설정을 확인하세요.")
     try:
         async with asyncio.timeout(10):
@@ -48,6 +48,8 @@ async def school_info():
     rows = await fetch("schoolInfo", SCHUL_NM=SCHOOL)
     try:
         (school,) = [r for r in rows if r["SCHUL_NM"] == SCHOOL and r["ATPT_OFCDC_SC_CODE"] == OFFICE]
+        if not all(isinstance(school[k], str) and school[k].strip() for k in ("SD_SCHUL_CODE", "ATPT_OFCDC_SC_NM")):
+            raise ValueError
         return {
             "school_code": school["SD_SCHUL_CODE"],
             "school_name": SCHOOL,
@@ -73,6 +75,8 @@ async def classes(year, grade):
                 continue
             label = str(row["CLASS_NM"])
             number = int(re.search(r"(\d+)\s*반?$", label)[1])
+            if g not in (1, 2, 3) or not 1 <= number <= 127:
+                raise ValueError
             dept = row.get("DDDEP_NM") or ""
             name = label if label.endswith("반") else f"{label}반"
             if (g, number) in result and result[g, number]["class_name"] != f"{dept} {name}".strip():
@@ -94,7 +98,8 @@ async def enrich(cur, year_id, rows):
     counts = {(r["grade"], r["class"]): r["n"] for r in await cur.fetchall()}
     await cur.execute(
         """SELECT a.grade,a.class,t.name FROM teacher_yearly_assignments a
-        JOIN teachers t ON t.teachers_id=a.teacher_id WHERE a.year_id=%s AND a.position='정담임'
+        JOIN teachers t ON t.teachers_id=a.teacher_id LEFT JOIN users u ON t.uuid=u.uuid
+        WHERE COALESCE(u.is_deleted,0)=0 AND a.year_id=%s AND a.position='정담임'
         AND a.is_active=TRUE AND COALESCE(t.is_deleted,0)=0""",
         (year_id,),
     )
@@ -122,6 +127,6 @@ def roster(year):
         raise AppException(ErrorCode.SERVICE_UNAVAILABLE) from None
 
 
-async def sync_students(actor, ip, body, progress=None):
+async def sync_students(actor, ip, body, progress=None, *, redis):
     data = decode_xlsx(body.roster_base64) if body.roster_base64 else await asyncio.to_thread(roster, body.year)
-    return await import_accounts(actor, ip, data, body.year, body, progress)
+    return await import_accounts(actor, ip, data, body.year, body, progress, redis=redis)

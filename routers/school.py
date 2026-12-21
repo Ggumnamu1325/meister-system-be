@@ -48,7 +48,7 @@ async def sync_students(
     request: Request, body: NeisSync, actor: Actor = Depends(require_manager), redis: Any = Depends(get_redis)
 ) -> SrFormat[views.Synced]:
     await throttle(request, actor, redis, 3)
-    data = await neis.sync_students(actor, get_client_ip(request), body)
+    data = await neis.sync_students(actor, get_client_ip(request), body, redis=redis)
     return SrFormat.ok(data=data, message="학생 명렬을 동기화했습니다.")
 
 

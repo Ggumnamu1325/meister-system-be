@@ -17,7 +17,6 @@ from services.volunteer_db import plan_database
 
 router = APIRouter(tags=["Part D - Admin Ops & AI"])
 TaskID = Annotated[str, Path(pattern=r"^[A-Za-z0-9_-]{1,36}$")]
-HEADERS = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
 SSE = {200: {"content": {"text/event-stream": {"schema": {"type": "string"}}}}}
 
 
@@ -62,9 +61,7 @@ async def batch_progress(
 ):
     await throttle(request, actor, redis)
     row = await tasks.status(actor, redis, task_id)
-    return StreamingResponse(
-        streams.progress_events(request, actor, redis, row), media_type="text/event-stream", headers=HEADERS
-    )
+    return streams.LimitedStream(streams.progress_events(request, actor, redis, row), actor, redis)
 
 
 @router.get("/notifications/stream", response_class=StreamingResponse, responses=SSE)
@@ -76,8 +73,8 @@ async def notification_stream(
 ):
     await throttle(request, actor, redis)
     rows = await streams.notifications(actor, last_event_id)
-    return StreamingResponse(
+    return streams.LimitedStream(
         streams.notification_events(request, actor, redis, last_event_id, rows),
-        media_type="text/event-stream",
-        headers=HEADERS,
+        actor,
+        redis,
     )

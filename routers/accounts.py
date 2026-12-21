@@ -62,20 +62,23 @@ async def users(
 
 async def upload(request, actor, redis, student):
     await throttle(request, actor, redis, 3)
+    if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "multipart/form-data":
+        raise AppException(ErrorCode.VALIDATION_ERROR)
     try:
         async with request.form(max_fields=4, max_files=1, max_part_size=4096) as form:
             upload_file = form.get("file")
             if (
                 not isinstance(upload_file, UploadFile)
                 or not (upload_file.filename or "").lower().endswith(".xlsx")
-                or len(form.multi_items()) != 1 + int(student)
+                or set(form) != ({"file", "target_year"} if student else {"file"})
+                or len(form.multi_items()) != len(form)
             ):
                 raise AppException(ErrorCode.INVALID_FILE_TYPE)
             year = TypeAdapter(Year).validate_python(form.get("target_year")) if student else None
             data = await upload_file.read(MAX_BYTES + 1)
     except (StarletteHTTPException, MultiPartException, FormParserError, ValidationError) as exc:
         raise AppException(ErrorCode.VALIDATION_ERROR) from exc
-    result = await import_accounts(actor, get_client_ip(request), data, year)
+    result = await import_accounts(actor, get_client_ip(request), data, year, redis=redis)
     return SrFormat.ok(data=result, message="명단 일괄 등록을 완료했습니다.")
 
 

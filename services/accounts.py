@@ -47,7 +47,8 @@ async def users(cur, role, deleted, search, page):
     await cur.execute(
         """SELECT COUNT(*) AS total FROM users u LEFT JOIN students s ON s.uuid=u.uuid
         LEFT JOIN teachers t ON t.uuid=u.uuid WHERE u.is_deleted=%s AND (%s IS NULL OR u.role=%s)
-        AND (s.retention_until IS NULL OR s.retention_until>=CURDATE())
+        AND COALESCE(s.is_deleted,0)=0 AND COALESCE(t.is_deleted,0)=0
+        AND u.password<>'!PURGED!' AND (s.retention_until IS NULL OR s.retention_until>=CURDATE())
         AND (LOCATE(%s,u.id)>0 OR LOCATE(%s,u.email)>0 OR LOCATE(%s,COALESCE(s.name,t.name))>0)""",
         filters,
     )
@@ -59,7 +60,8 @@ async def users(cur, role, deleted, search, page):
         LEFT JOIN student_academic_records r ON r.student_id=s.student_id AND r.year_id=(
         SELECT year_id FROM academic_years WHERE status='ACTIVE')
         WHERE u.is_deleted=%s AND (%s IS NULL OR u.role=%s)
-        AND (s.retention_until IS NULL OR s.retention_until>=CURDATE())
+        AND COALESCE(s.is_deleted,0)=0 AND COALESCE(t.is_deleted,0)=0
+        AND u.password<>'!PURGED!' AND (s.retention_until IS NULL OR s.retention_until>=CURDATE())
         AND (LOCATE(%s,u.id)>0 OR LOCATE(%s,u.email)>0 OR LOCATE(%s,COALESCE(s.name,t.name))>0)
         ORDER BY u.created_at DESC,u.uuid LIMIT %s OFFSET %s""",
         (*filters, page.size, page.offset),
@@ -80,10 +82,14 @@ async def change_state(actor, ip, redis, uid, reason=None):
     if uid.casefold() == actor.uuid.casefold():
         raise AppException(ErrorCode.FORBIDDEN)
     action = "USER_DEACTIVATE" if deleted else "USER_RESTORE"
-    async with operation(actor, ip, action, "USER", uid, {"reason": reason}) as (_, cur):
+    async with operation(actor, ip, action, "USER", uid, {"reason_provided": deleted}) as (_, cur):
         await cur.execute(
             """SELECT u.uuid,u.is_deleted,s.retention_until<CURDATE() expired
-            FROM users u LEFT JOIN students s ON s.uuid=u.uuid WHERE u.uuid=%s FOR UPDATE""",
+            FROM users u LEFT JOIN students s ON s.uuid=u.uuid LEFT JOIN teachers t ON t.uuid=u.uuid
+            WHERE u.uuid=%s AND u.password<>'!PURGED!'
+              AND COALESCE(s.is_deleted,0)=0 AND COALESCE(t.is_deleted,0)=0
+              AND (u.role<>0 OR s.student_id IS NOT NULL)
+              AND (u.role<>1 OR t.teachers_id IS NOT NULL) FOR UPDATE""",
             (uid,),
         )
         row = await cur.fetchone()
@@ -117,12 +123,13 @@ async def issue(cur, actor, body):
 async def invitations(cur, role, page):
     filters = (role, role_to_code(role) if role else None)
     await cur.execute(
-        "SELECT COUNT(*) total FROM invitations WHERE revoked_at IS NULL AND (%s IS NULL OR role=%s)", filters
+        "SELECT COUNT(*) total FROM invitations WHERE role IN (0,1) AND revoked_at IS NULL AND (%s IS NULL OR role=%s)",
+        filters,
     )
     total = (await cur.fetchone())["total"]
     await cur.execute(
         """SELECT code,role role_code,max_uses,used_count,expires_at<=NOW() is_expired,
-        expires_at,created_at FROM invitations WHERE revoked_at IS NULL AND (%s IS NULL OR role=%s)
+        expires_at,created_at FROM invitations WHERE role IN (0,1) AND revoked_at IS NULL AND (%s IS NULL OR role=%s)
         ORDER BY invitation_id DESC LIMIT %s OFFSET %s""",
         (*filters, page.size, page.offset),
     )
@@ -138,7 +145,9 @@ async def invitations(cur, role, page):
 
 
 async def revoke(cur, code):
-    await cur.execute("UPDATE invitations SET revoked_at=NOW() WHERE code=%s AND revoked_at IS NULL", (code,))
+    await cur.execute(
+        "UPDATE invitations SET revoked_at=NOW() WHERE code=%s AND role IN (0,1) AND revoked_at IS NULL", (code,)
+    )
     if not cur.rowcount:
         raise AppException(ErrorCode.NOT_FOUND)
     return {"code": code, "revoked": True}

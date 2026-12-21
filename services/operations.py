@@ -13,7 +13,11 @@ from core.authorization import Actor, _require_access_credentials, get_current_u
 from core.database import get_redis
 from core.exceptions import AppException, ErrorCode
 from core.security import check_rate_limit
+from services.operation_logs import protect_request_logs
+from services.volunteer_access import lock_actor
 from services.volunteer_db import plan_database, plan_transaction
+
+protect_request_logs()
 
 
 async def get_current_operator(
@@ -49,6 +53,12 @@ async def throttle(request: Request, actor: Actor, redis, limit=10):
 async def operation(actor, ip, action, kind, target=None, details=None):
     try:
         async with plan_database() as conn, plan_transaction(conn), conn.cursor(cursor=DictCursor) as cur:
+            # The request may have spent time outside a DB session parsing a roster or waiting on an API.
+            # Job completion must still be recorded if the initiating account was disabled.
+            if action not in {"TASK_SUCCESS", "TASK_FAILED"}:
+                await lock_actor(conn, actor)
+            if actor.role == "teacher" and action in {"NEIS_EXPORT", "AI_TEACHER_CHAT", "AI_CHAT_SAVE", "AI_RECOMMEND"}:
+                await verify_assignment(cur, actor)
             yield conn, cur
             await record_audit_log(
                 conn,
@@ -78,6 +88,20 @@ async def operation(actor, ip, action, kind, target=None, details=None):
         if exc.args and exc.args[0] == 1062:
             raise AppException(ErrorCode.CONFLICT) from exc
         raise AppException(ErrorCode.SERVICE_UNAVAILABLE) from exc
+
+
+async def verify_assignment(cur, actor):
+    """An Actor can predate a reassignment or a slow AI response."""
+    await cur.execute(
+        """SELECT 1 FROM teacher_yearly_assignments a
+        JOIN academic_years y ON y.year_id=a.year_id AND y.status='ACTIVE'
+        JOIN teachers t ON t.teachers_id=a.teacher_id AND COALESCE(t.is_deleted,0)=0
+        WHERE t.uuid=%s AND a.teacher_id=%s AND a.year_id=%s AND a.is_active=TRUE
+          AND a.position IN ('정담임','부담임') AND a.grade=%s AND a.class=%s FOR SHARE""",
+        (actor.uuid, actor.teachers_id, actor.year_id, actor.grade, actor.class_no),
+    )
+    if not await cur.fetchone():
+        raise AppException(ErrorCode.FORBIDDEN_CLASS_ACCESS)
 
 
 async def school_year(cur, year=None, *, write=False):

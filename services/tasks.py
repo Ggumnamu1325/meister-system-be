@@ -60,11 +60,11 @@ async def execute(actor, redis, ip, body, progress):
             async with plan_database() as conn:
                 return (await volunteer_imports.confirm(conn, actor, payload, redis)).applied_count
         result = await import_accounts(
-            actor, ip, neis.decode_xlsx(payload.file_base64), payload.target_year, progress=progress
+            actor, ip, neis.decode_xlsx(payload.file_base64), payload.target_year, progress=progress, redis=redis
         )
         return result["created_count"]
     if isinstance(body, NeisTask):
-        return (await neis.sync_students(actor, ip, payload, progress))["synced_count"]
+        return (await neis.sync_students(actor, ip, payload, progress, redis=redis))["synced_count"]
     if isinstance(body, ScoreTask):
         return (await school_stats.recalculate(actor, ip, payload, progress))["recalculated_count"]
     if isinstance(body, PromotionTask):
@@ -85,6 +85,7 @@ async def run(actor, redis, ip, body, task_id, slot):
 
     failed = True
     count = 0
+    claimed = False
     try:
         async with asyncio.timeout(600):
             async with operation(actor, ip, "TASK_START", "BATCH", task_id) as (conn, cur):
@@ -97,6 +98,7 @@ async def run(actor, redis, ip, body, task_id, slot):
                 )
                 if cur.rowcount != 1:
                     raise AppException(ErrorCode.CONFLICT)
+            claimed = True
             count = await execute(current, redis, ip, body, progress)
             failed = False
     except (AppException, MySQLError, TimeoutError, OSError, ValueError):
@@ -107,8 +109,17 @@ async def run(actor, redis, ip, body, task_id, slot):
             async with operation(actor, ip, "TASK_FAILED" if failed else "TASK_SUCCESS", "BATCH", task_id) as (_, cur):
                 await cur.execute(
                     """UPDATE batch_tasks SET status=%s,total_rows=%s,processed_rows=%s,
-                    success_count=%s,error_count=%s,completed_at=NOW() WHERE task_id=%s AND status IN ('PENDING','PROCESSING')""",
-                    ("FAILED" if failed else "SUCCESS", count, count, count, int(failed), task_id),
+                    success_count=%s,error_count=%s,completed_at=NOW() WHERE task_id=%s AND created_by_uuid=%s AND status=%s""",
+                    (
+                        "FAILED" if failed else "SUCCESS",
+                        count,
+                        count,
+                        count,
+                        int(failed),
+                        task_id,
+                        actor.uuid,
+                        "PROCESSING" if claimed else "PENDING",
+                    ),
                 )
         finally:
             await redis.eval(RELEASE, 1, slot, task_id)
@@ -122,8 +133,10 @@ async def status(actor, redis, task_id):
                 error_count,created_by_uuid,created_at<NOW()-INTERVAL 12 MINUTE stale,
                 (SELECT MIN(created_at) FROM system_audit_logs WHERE action_type='TASK_START'
                 AND target_type='BATCH' AND target_id=%s) started_at
-                FROM batch_tasks WHERE task_id=%s""",
-                (task_id, task_id),
+                FROM batch_tasks t WHERE t.task_id=%s
+                  AND EXISTS(SELECT 1 FROM users u WHERE u.uuid=%s AND u.role=%s
+                    AND u.is_deleted=FALSE AND u.must_change_password=FALSE)""",
+                (task_id, task_id, actor.uuid, actor.role_code),
             )
             row = await cur.fetchone()
     except MySQLError as exc:
@@ -135,7 +148,7 @@ async def status(actor, redis, task_id):
     if row.pop("stale") and row["status"] in ("PENDING", "PROCESSING"):
         row.update(status="FAILED", error_count=1)
     if row["status"] == "PROCESSING":
-        progress = await redis.get(f"batch:progress:{task_id}")
+        progress = await redis.get(f"batch:progress:{row['task_id']}")
         if progress:
             row["processed_items"], row["total_items"] = map(int, progress.split(":"))
     row["started_at"] = as_kst(row["started_at"])

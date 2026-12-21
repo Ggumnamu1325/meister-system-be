@@ -1,6 +1,6 @@
 from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import Field, StrictBool
 
 from schemas.auth import StorageGcRequest
 from schemas.common import StrictBaseModel
@@ -35,9 +35,13 @@ class PromotionTask(StrictBaseModel):
     payload: RosterRequest
 
 
+class CleanupOptions(StorageGcRequest):
+    dry_run: StrictBool = True
+
+
 class StorageTask(StrictBaseModel):
     task_type: Literal["STORAGE_GC"]
-    payload: StorageGcRequest = Field(default_factory=StorageGcRequest)
+    payload: CleanupOptions = Field(default_factory=CleanupOptions)
 
 
 Task = Annotated[ExcelTask | NeisTask | ScoreTask | PromotionTask | StorageTask, Field(discriminator="task_type")]

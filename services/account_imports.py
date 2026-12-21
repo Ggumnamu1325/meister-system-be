@@ -1,7 +1,6 @@
-import json
-
 """Validate the entire workbook before creating accounts or changing placements."""
 
+import json
 from io import BytesIO
 from secrets import token_urlsafe
 from time import monotonic
@@ -11,6 +10,7 @@ from openpyxl import load_workbook
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
+from core.authorization import authenticate_bearer_token, require_admin
 from core.exceptions import AppException, ErrorCode
 from core.security import hash_password
 from core.security_utils import (
@@ -97,7 +97,8 @@ async def insert_account(cur, row, pw, student):
 
 async def place_student(cur, row, year, year_id, pw, sync):
     await cur.execute(
-        """SELECT s.student_id,s.name,s.email,s.enrollment_status,s.is_deleted,u.id,u.is_deleted disabled
+        """SELECT s.student_id,s.student_uid,s.email,s.enrollment_status,s.is_deleted,
+        s.admission_year,u.id,u.role,u.email account_email,u.is_deleted disabled
         FROM students s LEFT JOIN users u ON u.uuid=s.uuid WHERE s.student_uid=%s FOR UPDATE""",
         (row.student_uid,),
     )
@@ -108,11 +109,25 @@ async def place_student(cur, row, year, year_id, pw, sync):
             or current["is_deleted"]
             or current["disabled"]
             or current["enrollment_status"] not in ("ENROLLED", "RETAINED")
+            or current["role"] != 0
+            or current["student_uid"].casefold() != row.student_uid.casefold()
             or current["id"] != row.id
+            or (current["account_email"] or "").lower() != row.email
+            or (row.admission_year is not None and current["admission_year"] != row.admission_year)
             or current["email"].lower() != row.email
         ):
             raise AppException(ErrorCode.CONFLICT, "기존 학생과 명단의 계정 정보가 일치하지 않습니다.")
         sid = current["student_id"]
+        await cur.execute(
+            """SELECT grade,record_status FROM student_academic_records
+            WHERE student_id=%s AND year_id=%s FOR UPDATE""",
+            (sid, year_id),
+        )
+        record = await cur.fetchone()
+        if record and (
+            record["grade"] != row.grade or record["record_status"] not in ("ACTIVE", "TRANSFERRED_IN", "RETAINED")
+        ):
+            raise AppException(ErrorCode.CONFLICT, "학년 변경과 비활성 학적은 명렬 동기화로 처리할 수 없습니다.")
         await cur.execute("UPDATE students SET name=%s WHERE student_id=%s", (row.name, sid))
     else:
         if row.admission_year and row.admission_year > year:
@@ -134,7 +149,7 @@ async def place_student(cur, row, year, year_id, pw, sync):
     return int(not current)
 
 
-async def import_accounts(actor, ip, data, year=None, sync=None, progress=None):
+async def import_accounts(actor, ip, data, year=None, sync=None, progress=None, *, redis):
     student = year is not None
     rows = await run_in_threadpool(parse_accounts, data, student)
     known = set()
@@ -161,9 +176,13 @@ async def import_accounts(actor, ip, data, year=None, sync=None, progress=None):
     action = "NEIS_SYNC" if sync else "ACCOUNT_IMPORT"
     created = 0
     async with operation(actor, ip, action, "STUDENT" if student else "TEACHER", year, {"count": len(rows)}) as (
-        _,
+        conn,
         cur,
     ):
+        current = await authenticate_bearer_token(token=actor.token, conn=conn, redis=redis)
+        await require_admin(actor=current)
+        if current.uuid != actor.uuid:
+            raise AppException(ErrorCode.FORBIDDEN)
         if student:
             year_id = (await school_year(cur, year, write=True))["year_id"]
             await cur.execute(
@@ -176,7 +195,7 @@ async def import_accounts(actor, ip, data, year=None, sync=None, progress=None):
                 created += await place_student(cur, row, year, year_id, pw, sync)
             await cur.execute(
                 """SELECT grade,class,number FROM student_academic_records WHERE year_id=%s
-                GROUP BY grade,class,number HAVING COUNT(*)>1""",
+                AND record_status IN ('ACTIVE','TRANSFERRED_IN','RETAINED') GROUP BY grade,class,number HAVING COUNT(*)>1""",
                 (year_id,),
             )
             conflicts = {(r["grade"], r["class"], r["number"]) for r in await cur.fetchall()}
