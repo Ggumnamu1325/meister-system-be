@@ -6,7 +6,7 @@ from main import app
 
 
 def test_autoload_registers_all_existing_routes_without_duplicates() -> None:
-    """자동 등록 후 기존 43개 엔드포인트가 중복 없이 모두 /api/v2 아래에 등록되는지 검증."""
+    """기존 엔드포인트를 유지하고 기능 추가 후에도 operationId가 중복되지 않는지 검증."""
     paths = app.openapi()["paths"]
     ops = [
         (method.upper(), path)
@@ -14,7 +14,9 @@ def test_autoload_registers_all_existing_routes_without_duplicates() -> None:
         for method in methods
         if method.lower() in {"get", "post", "put", "patch", "delete"}
     ]
-    assert len(ops) == len(set(ops)) == 43
+    operation_ids = [paths[path][method.lower()]["operationId"] for method, path in ops]
+    assert len(ops) >= 43
+    assert len(operation_ids) == len(set(operation_ids))
 
     expected = {
         ("GET", "/health"),
