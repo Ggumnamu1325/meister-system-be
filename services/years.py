@@ -12,17 +12,18 @@ from services.criteria_seed import OFFICIAL, seed
 
 
 @asynccontextmanager
-async def transaction(conn, actor, action, year, ip_address, details):
+async def transaction(conn, actor, action, year, ip_address, details, *, audit_target=None):
     await conn.autocommit(False)
     try:
         async with conn.cursor(cursor=DictCursor) as cur:
             yield cur
+        target_type, target_id = audit_target(details) if audit_target else ("academic_years", year)
         await record_audit_log(
             conn,
             actor=actor,
             action_type=action,
-            target_type="academic_years",
-            target_id=year,
+            target_type=target_type,
+            target_id=target_id,
             ip_address=ip_address,
             details=details,
             raise_on_error=True,

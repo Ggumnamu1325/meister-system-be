@@ -37,6 +37,8 @@ async def test_creation_sets_owner_flags_and_records_audit(monkeypatch):
     assert result.item_id == 42 and result.is_temporary and not result.is_consumed
     assert result.created_by_teacher_id == 7
     assert cur.execute.await_args.args[1][-1] == 7
+    assert audit.await_args.kwargs["target_type"] == "evaluation_items"
+    assert audit.await_args.kwargs["target_id"] == 42
     assert audit.await_args.kwargs["details"]["item_id"] == 42
     assert audit.await_args.kwargs["ip_address"] == "127.0.0.1"
     conn.commit.assert_awaited_once()

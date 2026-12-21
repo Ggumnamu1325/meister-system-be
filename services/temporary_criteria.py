@@ -19,8 +19,11 @@ async def create_temporary_item(conn, actor, body, ip_address):
         year = await cur.fetchone()
     if not year:
         raise AppException(ErrorCode.NOT_FOUND)
-    details = {"area_id": body.area_id, "name": body.name, "max_score": str(body.max_score)}
-    async with transaction(conn, actor, "CREATE_TEMPORARY_ITEM", year["year"], ip_address, details) as cur:
+    details = {"year": year["year"], "area_id": body.area_id, "name": body.name, "max_score": str(body.max_score)}
+    async with transaction(
+        conn, actor, "CREATE_TEMPORARY_ITEM", year["year"], ip_address, details,
+        audit_target=lambda payload: ("evaluation_items", payload["item_id"]),
+    ) as cur:
         locked = await lock_year(cur, year["year"])
         await cur.execute(
             "SELECT area_id,grade,max_score FROM certification_areas WHERE area_id=%s AND year_id=%s FOR UPDATE",
