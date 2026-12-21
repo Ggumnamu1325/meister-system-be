@@ -1,27 +1,106 @@
 import json
-from collections import Counter
+from collections import Counter, defaultdict
 from time import monotonic
 
 from core.exceptions import AppException, ErrorCode
 from services.operations import operation, school_year
-from services.student_annual_status import load_annual_status
+from services.student_annual_status import annual_status
+from services.thresholds import load_thresholds
+
+
+async def activity_batch(cur, year_id, students):
+    """Restrict each aggregate to the IDs already selected by the authorized class query."""
+    args = (json.dumps([s["student_id"] for s in students]), year_id)
+    await cur.execute(
+        """SELECT b.student_id,b.status_code,b.granted_score,i.item_id,i.area_id,i.name item_name,
+            i.group_id,i.max_score item_max_score,i.scoring_type,i.rule_config,i.target_grade,
+            i.max_count_per_year,i.max_score_per_grade,COALESCE(b.activity_year_id,a.year_id) activity_year_id
+        FROM JSON_TABLE(%s,'$[*]' COLUMNS(sid INT PATH '$')) ids
+        JOIN submissions b ON b.student_id=ids.sid JOIN evaluation_items i ON b.item_id=i.item_id
+        JOIN certification_areas a ON a.area_id=i.area_id
+        WHERE COALESCE(b.activity_year_id,a.year_id)=%s AND COALESCE(b.is_deleted,0)=0 AND i.is_active=TRUE
+        ORDER BY b.submission_id""",
+        args,
+    )
+    submissions = defaultdict(list)
+    for row in await cur.fetchall():
+        submissions[row["student_id"]].append(row)
+    await cur.execute(
+        """SELECT m.student_id,m.type,m.points,m.related_area
+        FROM JSON_TABLE(%s,'$[*]' COLUMNS(sid INT PATH '$')) ids JOIN merits m ON ids.sid=m.student_id
+        WHERE m.year_id=%s AND m.is_reflected=TRUE AND COALESCE(m.is_deleted,0)=0""",
+        args,
+    )
+    merits = defaultdict(list)
+    for row in await cur.fetchall():
+        merits[row["student_id"]].append(row)
+    await cur.execute(
+        """SELECT v.student_id,COALESCE(SUM(v.approved_hours),0) hours
+        FROM JSON_TABLE(%s,'$[*]' COLUMNS(sid INT PATH '$')) ids JOIN volunteer_records v ON v.student_id=ids.sid
+        WHERE v.year_id=%s AND v.status='APPROVED' AND v.is_counted_as_volunteer=TRUE
+          AND v.is_disciplinary=FALSE AND COALESCE(v.is_deleted,0)=0 GROUP BY v.student_id""",
+        args,
+    )
+    hours = {row["student_id"]: row["hours"] for row in await cur.fetchall()}
+    return submissions, merits, hours
 
 
 async def cohort(conn, cur, year, grade=None, class_no=None, progress=None):
+    year_id = year["year_id"]
     await cur.execute(
-        """SELECT s.student_id,s.name FROM students s
-        JOIN student_academic_records r ON r.student_id=s.student_id
+        """SELECT s.student_id,s.name,r.grade,r.class AS class_no,r.number
+        FROM students s JOIN student_academic_records r ON r.student_id=s.student_id
         WHERE r.year_id=%s AND (%s IS NULL OR r.grade=%s) AND (%s IS NULL OR r.class=%s)
         AND r.record_status NOT IN ('TRANSFERRED_OUT','DROPPED_OUT','LEAVE')
         AND COALESCE(s.is_deleted,0)=0 AND (s.retention_until IS NULL OR s.retention_until>=CURDATE())
         ORDER BY r.grade,r.class,r.number,s.student_id""",
-        (year["year_id"], grade, grade, class_no, class_no),
+        (year_id, grade, grade, class_no, class_no),
     )
     students = await cur.fetchall()
-    for index, student in enumerate(students):
-        if progress and index % 10 == 0:
-            await progress(index, len(students))
-        student.update(await load_annual_status(conn, student["student_id"], year["year"]))
+    if not students:
+        return []
+    await cur.execute(
+        """SELECT area_id,grade,name,ratio_pct,max_score FROM certification_areas
+        WHERE year_id=%s ORDER BY display_order,area_id""",
+        (year_id,),
+    )
+    areas = defaultdict(list)
+    for area in await cur.fetchall():
+        areas[area["grade"]].append(area)
+    await cur.execute(
+        """SELECT g.group_id,g.name,g.max_score,g.aggregation_type,g.rule_config
+        FROM evaluation_item_groups g JOIN certification_areas a ON a.area_id=g.area_id
+        WHERE a.year_id=%s""",
+        (year_id,),
+    )
+    groups = {row["group_id"]: row for row in await cur.fetchall()}
+    await cur.execute(
+        """SELECT min_total_score,required_min_area_grade,min_achieved_area_count,pass_grades_json
+        FROM certification_policies WHERE year_id=%s""",
+        (year_id,),
+    )
+    policy = await cur.fetchone()
+    thresholds = {g: await load_thresholds(conn, year["year"], g) for g in sorted({s["grade"] for s in students})}
+    for offset in range(0, len(students), 100):
+        chunk = students[offset : offset + 100]
+        submissions, merits, hours = await activity_batch(cur, year_id, chunk)
+        for index, student in enumerate(chunk, offset):
+            if progress and index % 10 == 0:
+                await progress(index, len(students))
+            sid, g = student["student_id"], student["grade"]
+            student["year"] = year["year"]
+            student.update(
+                annual_status(
+                    student,
+                    areas[g] or areas[0],
+                    submissions[sid],
+                    merits[sid],
+                    policy,
+                    groups,
+                    hours.get(sid, 0),
+                    thresholds[g],
+                )
+            )
     return students
 
 
@@ -45,7 +124,7 @@ def overview(year, rows):
 
 async def correct_scores(cur, year_id, grade, actor):
     await cur.execute(
-        """SELECT b.submission_id,b.status_code,b.granted_score,i.max_score,
+        """SELECT b.submission_id,b.status_code,b.approval_stage,b.granted_score,i.max_score,
         r.grade,b.activity_date,m.is_closed
         FROM submissions b JOIN evaluation_items i ON i.item_id=b.item_id
         JOIN certification_areas a ON a.area_id=i.area_id
@@ -54,15 +133,15 @@ async def correct_scores(cur, year_id, grade, actor):
         LEFT JOIN monthly_evaluation_closures m ON m.year_id=r.year_id AND m.grade=r.grade
            AND m.eval_month=MONTH(b.activity_date)
         WHERE r.year_id=%s AND (%s IS NULL OR r.grade=%s) AND COALESCE(b.is_deleted,0)=0
-        AND COALESCE(s.is_deleted,0)=0 AND s.enrollment_status IN ('ENROLLED','RETAINED')
+        AND COALESCE(s.is_deleted,0)=0 AND (s.retention_until IS NULL OR s.retention_until>=CURDATE()) AND s.enrollment_status IN ('ENROLLED','RETAINED')
         AND r.record_status NOT IN ('TRANSFERRED_OUT','DROPPED_OUT','LEAVE')
-        AND b.status_code IN (3,7,8) AND (b.granted_score>i.max_score OR b.granted_score<0)
+        AND i.is_active=TRUE AND b.status_code IN (3,7,8) AND (b.granted_score>i.max_score OR b.granted_score<0)
         ORDER BY b.submission_id FOR UPDATE""",
         (year_id, grade, grade),
     )
     anomalies = await cur.fetchall()
     for row in anomalies:
-        if row["status_code"] in (7, 8):
+        if row["status_code"] in (7, 8) or row["approval_stage"] in ("COMMITTEE_APPROVED", "AWARDED"):
             raise AppException(ErrorCode.CONFLICT, "위원회 심의 또는 수여가 끝난 증빙의 배점을 변경할 수 없습니다.")
         if row["is_closed"] or (row["grade"] == 3 and not row["activity_date"]):
             raise AppException(ErrorCode.CONFLICT, "월별 마감 상태와 활동일을 확인하세요.")

@@ -8,9 +8,10 @@ from reportlab.pdfgen.canvas import Canvas
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 
+from core.exceptions import AppException, ErrorCode
 from core.security import create_download_ticket
 from core.security_utils import sanitize_excel_row
-from core.storage import save_upload_file, validate_file_path_under_root
+from core.storage import delete_upload_files_safely, save_upload_file, validate_file_path_under_root
 from services.school_stats import overview
 
 
@@ -64,7 +65,7 @@ async def add_comments(cur, year_id, grade, class_no, students):
         JOIN evaluation_items i ON i.item_id=b.item_id JOIN certification_areas a ON a.area_id=i.area_id
         JOIN student_academic_records r ON r.student_id=b.student_id AND r.year_id=COALESCE(b.activity_year_id,a.year_id)
         WHERE r.year_id=%s AND (%s IS NULL OR r.grade=%s) AND (%s IS NULL OR r.class=%s)
-        AND b.status_code IN (3,7,8) AND COALESCE(b.is_deleted,0)=0 AND b.teacher_comment IS NOT NULL
+        AND i.is_active=TRUE AND b.status_code IN (3,7,8) AND COALESCE(b.is_deleted,0)=0 AND b.teacher_comment IS NOT NULL
         ORDER BY b.submission_id""",
         (year_id, grade, grade, class_no, class_no),
     )
@@ -105,14 +106,24 @@ async def export(actor, redis, year, grade, students, fmt="xlsx", neis=False):
     content = await run_in_threadpool(render, rows, fmt)
     # The upload allowlist accepts UTF-8 text only as .txt. CSV is generated server-side.
     file = UploadFile(file=BytesIO(content), filename="report.txt" if fmt == "csv" else f"report.{fmt}")
-    saved = await save_upload_file(file, category="exports")
-    path = saved["relative_path"]
-    if fmt == "csv":
-        # Only the CSV generated above receives a CSV filename, never a user-supplied file.
-        csv_path = path.removesuffix(".txt") + ".csv"
-        await run_in_threadpool(validate_file_path_under_root(path).rename, validate_file_path_under_root(csv_path))
-        path = csv_path
-    ticket = await create_download_ticket(redis, actor.uuid, actor.role, path, ttl_seconds=60)
+    path = None
+    issued = False
+    try:
+        saved = await save_upload_file(file, category="exports")
+        path = saved["relative_path"]
+        if fmt == "csv":
+            # Only the CSV generated above receives a CSV filename, never a user-supplied file.
+            csv_path = path.removesuffix(".txt") + ".csv"
+            await run_in_threadpool(validate_file_path_under_root(path).rename, validate_file_path_under_root(csv_path))
+            path = csv_path
+        ticket = await create_download_ticket(redis, actor.uuid, actor.role, path, ttl_seconds=60)
+        issued = True
+    except OSError as exc:
+        raise AppException(ErrorCode.SERVICE_UNAVAILABLE) from exc
+    finally:
+        if path and not issued:
+            await delete_upload_files_safely([path])
+        await file.close()
     result = {"download_url": f"/api/v2/uploads/{path}?ticket={ticket}", "expires_in": 60}
     if neis:
         result["ticket"] = ticket

@@ -65,15 +65,38 @@ def recommendations(sid, status, items):
     return {"student_id": sid, "unmet_areas": unmet, "recommendations": selected}
 
 
-async def draft(cur, sid):
+async def eligible_student(cur, student_id, year_id):
+    await cur.execute(
+        """SELECT r.grade FROM student_academic_records r
+        JOIN students s ON s.student_id=r.student_id
+        LEFT JOIN users u ON u.uuid=s.uuid
+        WHERE r.student_id=%s AND r.year_id=%s AND COALESCE(s.is_deleted,0)=0
+          AND COALESCE(u.is_deleted,0)=0 AND s.enrollment_status IN ('ENROLLED','RETAINED')
+          AND r.record_status IN ('ACTIVE','RETAINED','TRANSFERRED_IN')
+          AND (s.retention_until IS NULL OR s.retention_until>=CURDATE()) FOR SHARE""",
+        (student_id, year_id),
+    )
+    row = await cur.fetchone()
+    if not row:
+        raise AppException(ErrorCode.NOT_FOUND)
+    return row["grade"]
+
+
+async def draft(cur, sid, actor):
     await cur.execute(
         """SELECT b.detail,b.numeric_value,b.achieved_value,b.activity_grade,b.activity_semester,
         i.item_id,i.name,i.rule_config,i.scoring_type,i.max_score,a.name area_name,
-        (b.file_path IS NOT NULL OR b.link_url IS NOT NULL OR NOT i.requires_evidence) evidence
+        (NULLIF(TRIM(b.file_path),'') IS NOT NULL OR NULLIF(TRIM(b.link_url),'') IS NOT NULL OR NOT i.requires_evidence) evidence
         FROM submissions b JOIN evaluation_items i ON i.item_id=b.item_id
-        JOIN certification_areas a ON a.area_id=i.area_id WHERE b.submission_id=%s
-        AND COALESCE(b.is_deleted,0)=0 AND i.is_active=TRUE""",
-        (sid,),
+        JOIN certification_areas a ON a.area_id=i.area_id
+        JOIN students s ON s.student_id=b.student_id AND COALESCE(s.is_deleted,0)=0
+        JOIN student_academic_records r ON r.student_id=b.student_id
+            AND r.year_id=COALESCE(b.activity_year_id,a.year_id)
+        JOIN teacher_yearly_assignments t ON t.year_id=r.year_id AND t.grade=r.grade AND t.class=r.class
+            AND t.is_active=TRUE AND t.position IN ('정담임','부담임')
+        WHERE b.submission_id=%s AND t.teacher_id=%s AND (s.retention_until IS NULL OR s.retention_until>=CURDATE())
+        AND COALESCE(b.is_deleted,0)=0 AND i.is_active=TRUE FOR SHARE""",
+        (sid, actor.teachers_id),
     )
     sub = await cur.fetchone()
     if not sub:
@@ -94,7 +117,7 @@ async def draft(cur, sid):
         numeric_value=sub["numeric_value"],
         achieved_value=sub["achieved_value"],
     )
-    approve = bool(sub["evidence"] and score > 0)
+    approve = bool(sub["evidence"] and 0 < score <= (sub["max_score"] or 0))
     return {
         "submission_id": sid,
         "recommended_status": "APPROVED" if approve else "RESUBMIT",
@@ -150,11 +173,14 @@ async def volunteer_totals(cur, year_id, sid=None, grade=None, class_no=None):
         """SELECT s.student_id,s.name,COALESCE(SUM(v.approved_hours),0) hours
         FROM student_academic_records r JOIN students s ON s.student_id=r.student_id
         JOIN academic_years a ON a.year_id=r.year_id
+        JOIN users u ON u.uuid=s.uuid AND u.is_deleted=FALSE
         LEFT JOIN volunteer_records v ON v.student_id=r.student_id AND v.status='APPROVED'
           AND v.is_counted_as_volunteer=TRUE AND v.is_disciplinary=FALSE AND COALESCE(v.is_deleted,0)=0
-          AND v.year_id IN (SELECT year_id FROM academic_years WHERE year BETWEEN a.year-2 AND a.year)
+          AND v.year_id IN (SELECT year_id FROM academic_years WHERE year BETWEEN s.admission_year AND a.year)
         WHERE r.year_id=%s AND (%s IS NULL OR r.grade=%s) AND (%s IS NULL OR r.class=%s)
         AND (%s IS NULL OR r.student_id=%s) AND COALESCE(s.is_deleted,0)=0
+        AND r.record_status IN ('ACTIVE','RETAINED','TRANSFERRED_IN')
+        AND (s.retention_until IS NULL OR s.retention_until>=CURDATE())
         AND s.enrollment_status IN ('ENROLLED','RETAINED') GROUP BY s.student_id,s.name ORDER BY s.student_id""",
         (year_id, grade, grade, class_no, class_no, sid, sid),
     )

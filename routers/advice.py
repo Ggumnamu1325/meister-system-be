@@ -36,7 +36,10 @@ async def classify(
     await throttle(request, actor, redis)
     async with operation(actor, get_client_ip(request), "AI_CLASSIFY", "ITEM") as (_, cur):
         year = await school_year(cur)
-        rows = await advice.candidates(cur, year["year_id"], actor.grade if actor.role == "student" else None)
+        grade = None
+        if actor.role == "student":
+            grade = await advice.eligible_student(cur, actor.student_id, year["year_id"])
+        rows = await advice.candidates(cur, year["year_id"], grade)
     text = body.detail + " " + body.description
     data = advice.classify(rows, text)
     await advise(data, "reason", "증빙 분류 검토", {"주제": topics(text), "일치도": data["confidence"]})
@@ -54,6 +57,7 @@ async def recommendations(
     async with operation(actor, get_client_ip(request), "AI_RECOMMEND", "STUDENT", body.student_id) as (conn, cur):
         year = await school_year(cur)
         sid = await authorize_student_access(actor, body.student_id, conn, year_id=year["year_id"], request=request)
+        await advice.eligible_student(cur, sid, year["year_id"])
         status = await load_annual_status(conn, sid, year["year"])
         items = await advice.candidates(cur, year["year_id"], status["grade"])
     data = advice.recommendations(sid, status, items)
@@ -75,6 +79,7 @@ async def student_chat(
         previous = await advice.prior_topic(cur, actor, body)
         year = await school_year(cur)
         sid = await authorize_student_access(actor, actor.student_id, conn, year_id=year["year_id"], request=request)
+        await advice.eligible_student(cur, sid, year["year_id"])
         status = await load_annual_status(conn, sid, year["year"])
         totals = await advice.volunteer_totals(cur, year["year_id"], sid)
         if not totals:
@@ -98,7 +103,7 @@ async def review_draft(
     await throttle(request, actor, redis)
     async with operation(actor, get_client_ip(request), "AI_REVIEW", "SUBMISSION", body.submission_id) as (conn, cur):
         await authorize_submission_review(actor, body.submission_id, conn, request=request)
-        data = await advice.draft(cur, body.submission_id)
+        data = await advice.draft(cur, body.submission_id, actor)
     await advise(data, "teacher_comment_draft", "증빙 심사 시 확인할 사항", {"주제": topics(data["guideline_summary"])})
     return SrFormat.ok(data=data, message="심사의견 초안을 생성했습니다.")
 

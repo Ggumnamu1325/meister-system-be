@@ -41,10 +41,10 @@ async def load_annual_status(conn, student_id, year):
         await cur.execute(
             """SELECT s.status_code,s.granted_score,i.item_id,i.area_id,i.name AS item_name,
                       i.group_id,i.max_score AS item_max_score,i.scoring_type,i.rule_config,
-                      i.target_grade,i.max_count_per_year,i.max_score_per_grade,s.activity_year_id
+                      i.target_grade,i.max_count_per_year,i.max_score_per_grade,COALESCE(s.activity_year_id,a.year_id) AS activity_year_id
             FROM submissions s JOIN evaluation_items i ON i.item_id=s.item_id
             JOIN certification_areas a ON a.area_id=i.area_id
-            WHERE s.student_id=%s AND COALESCE(s.activity_year_id,a.year_id)=%s
+            WHERE s.student_id=%s AND COALESCE(s.activity_year_id,a.year_id)=%s AND i.is_active=TRUE
               AND COALESCE(s.is_deleted,FALSE)=FALSE""",
             (student_id, year_id),
         )
@@ -78,6 +78,12 @@ async def load_annual_status(conn, student_id, year):
         hours = (await cur.fetchone())["hours"]
 
     thresholds = await load_thresholds(conn, record["year"], grade)
+    return annual_status(record, areas, submissions, merits, policy, groups, hours, thresholds)
+
+
+def annual_status(record, areas, submissions, merits, policy, groups, hours, thresholds):
+    """Shared calculation for an individual student and a prefetched school cohort."""
+    grade = record["grade"]
     ratios = {row["area_id"]: float(row["ratio_pct"] or 0) for row in areas}
     result = calculate_student_certification(
         areas, [row for row in submissions if row["area_id"] in ratios], merits,

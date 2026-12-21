@@ -6,7 +6,10 @@ async def audit(cur, year_id, body):
         """SELECT b.submission_id,s.name student_name,i.name item_name,t.name reviewer_name,
         i.max_score,b.granted_score,i.is_active,b.status_code,
         TIMESTAMPDIFF(MICROSECOND,b.created_at,b.reviewed_at) elapsed,
-        COUNT(*) OVER (PARTITION BY COALESCE(NULLIF(b.file_path,''),NULLIF(b.link_url,''),CONCAT('#',b.submission_id))) copies
+        CASE WHEN NULLIF(TRIM(b.file_path),'') IS NOT NULL
+            THEN COUNT(*) OVER (PARTITION BY CAST(TRIM(b.file_path) AS BINARY)) ELSE 0 END file_copies,
+        CASE WHEN NULLIF(TRIM(b.link_url),'') IS NOT NULL
+            THEN COUNT(*) OVER (PARTITION BY CAST(TRIM(b.link_url) AS BINARY)) ELSE 0 END link_copies
         FROM submissions b JOIN evaluation_items i ON i.item_id=b.item_id
         JOIN certification_areas a ON a.area_id=i.area_id JOIN students s ON s.student_id=b.student_id
         LEFT JOIN teachers t ON t.teachers_id=b.reviewer_id
@@ -33,7 +36,7 @@ async def audit(cur, year_id, body):
             )
 
     for row in rows:
-        if row["copies"] > 1:
+        if row["file_copies"] > 1 or row["link_copies"] > 1:
             flag(row, "DUPLICATE_EVIDENCE", 0.85, "같은 파일 경로나 링크가 반복됐습니다.")
         if row["status_code"] not in (3, 7, 8):
             continue

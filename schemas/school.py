@@ -1,6 +1,6 @@
 from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import Field, StrictBool
 
 from schemas.common import StrictBaseModel
 from schemas.years import Year
@@ -16,7 +16,7 @@ class YearGrade(StrictBaseModel):
 
 
 class Recalculate(YearGrade):
-    fix_anomalies: bool = False
+    fix_anomalies: StrictBool = False
 
 
 class NeisSync(StrictBaseModel):
