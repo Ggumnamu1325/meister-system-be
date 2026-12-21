@@ -4,8 +4,8 @@ from sqlalchemy import text
 
 from alembic import context, op
 
-revision = "0003_area_description"
-down_revision = "0002_years"
+revision = "0004_area_description"
+down_revision = "0003_user_policy_consents"
 
 
 def column_exists():

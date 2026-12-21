@@ -1,6 +1,7 @@
 from decimal import Decimal
 
 from asyncmy.cursors import DictCursor
+from asyncmy.errors import IntegrityError
 
 from core.audit import record_audit_log
 from core.database import restore_autocommit_or_close, rollback_or_close
@@ -64,6 +65,11 @@ async def update_area(conn, actor, area_id, body, ip_address):
         )
         await conn.commit()
         return result
+    except IntegrityError as exc:
+        await rollback_or_close(conn)
+        if exc.args and exc.args[0] == 1062:
+            raise AppException(ErrorCode.CONFLICT, "같은 학년도와 학년에 동일한 영역명이 있습니다.") from exc
+        raise
     except BaseException:
         await rollback_or_close(conn)
         raise
