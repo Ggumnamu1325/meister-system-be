@@ -1,7 +1,7 @@
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
-from pydantic import BaseModel, field_serializer, field_validator
+from pydantic import BaseModel, Field, field_serializer, field_validator
 
 from schemas.common import KST
 
@@ -30,3 +30,28 @@ class SubmissionListRow(BaseModel):
     @field_serializer("granted_score", when_used="json")
     def score_number(self, value):
         return float(value) if value is not None else None
+
+
+class StudentSubmissionRow(BaseModel):
+    submission_id: int
+    student_id: int
+    item_id: int
+    item_name: str | None
+    area_id: int
+    area_name: str
+    status_code: int
+    status: str
+    approval_stage: str
+    score: float | None = Field(validation_alias="granted_score")
+    version: int
+    created_at: datetime
+
+    @field_validator("created_at", mode="after")
+    @classmethod
+    def kst_date(cls, value):
+        return SubmissionListRow.kst_date(value)
+
+
+class StudentSubmissionsView(BaseModel):
+    total: int
+    items: list[StudentSubmissionRow]

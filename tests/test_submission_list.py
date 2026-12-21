@@ -90,3 +90,22 @@ async def test_student_id_is_bound_and_invalid_page_rejected(monkeypatch, redis_
         invalid = await c.get("/api/v2/submissions?size=101")
     assert response.status_code == 200 and query.await_args.args[2] == 1
     assert invalid.status_code == 400
+
+
+async def test_student_view_disables_direct_grant_scope_and_maps_item_ids(monkeypatch):
+    row = {
+        "submission_id": 5, "student_id": 1, "item_id": 7, "area_id": 3,
+        "item_name": "자격증", "area_name": "전문기술역량", "status": "인정완료",
+        "status_code": 3, "approval_stage": "TEACHER_CONFIRMED", "granted_score": 50,
+        "version": 2, "created_at": datetime(2026, 12, 1),
+    }
+    conn = db([row], 1)
+    monkeypatch.setattr(service, "record_audit_log", AsyncMock())
+    rows, metadata = await service.list_submissions(
+        conn, actor(role="teacher"), 1, 2026, None, None, 1, 20, None, student_view=True,
+    )
+    calls = conn.cursor.return_value.__aenter__.return_value.execute.await_args_list
+    assert calls[0].args[1][-2] is False and calls[1].args[1][-4] is False
+    assert metadata.total_elements == 1
+    assert (rows[0].item_id, rows[0].area_id, rows[0].score) == (7, 3, 50)
+    assert rows[0].model_dump(mode="json")["created_at"] == "2026-12-01T09:00:00+09:00"
