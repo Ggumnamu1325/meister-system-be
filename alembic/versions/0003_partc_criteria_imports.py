@@ -5,7 +5,7 @@ from sqlalchemy import text
 from alembic import context, op
 
 revision = "0003_partc_criteria_imports"
-down_revision = "0002_years"
+down_revision = "0003_user_policy_consents"
 
 
 def upgrade():

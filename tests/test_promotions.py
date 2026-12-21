@@ -1,3 +1,4 @@
+import re
 from io import BytesIO
 from secrets import token_urlsafe
 from unittest.mock import AsyncMock, MagicMock
@@ -10,6 +11,7 @@ from openpyxl import Workbook
 from pydantic import ValidationError
 from starlette.formparsers import MultiPartException
 from starlette.requests import Request
+from starlette.routing import Match
 
 from core import middleware
 from core.database import get_db, get_redis
@@ -279,7 +281,28 @@ def test_promotion_migration_chain():
     from alembic.config import Config
     from alembic.script import ScriptDirectory
 
-    versions = ScriptDirectory.from_config(Config("alembic.ini"))
+    config = Config("alembic.ini")
+    config.set_main_option("path_separator", "os")
+    versions = ScriptDirectory.from_config(config)
     assert len(versions.get_heads()) == 1
     assert versions.get_revision("0004_promotions").down_revision == "0003_partc_criteria_imports"
-    assert versions.get_revision("0003_partc_criteria_imports").down_revision == "0002_years"
+    assert versions.get_revision("0003_partc_criteria_imports").down_revision == "0003_user_policy_consents"
+
+
+def test_promotion_routes_registered_once():
+    expected = {
+        ("POST", "/api/v2/admin/promotions/assignments/upload"),
+        ("POST", "/api/v2/admin/promotions/confirm"),
+        ("POST", "/api/v2/admin/promotions/prepare"),
+        ("POST", "/api/v2/admin/promotions/preview"),
+        ("PATCH", "/api/v2/admin/promotions/students/{student_id}/status"),
+        ("POST", "/api/v2/admin/promotions/teachers/reassign"),
+    }
+    paths = app.openapi()["paths"]
+    for method, template in expected:
+        assert method.lower() in paths[template]
+        # OpenAPI는 중복 등록을 한 항목으로 합치므로 실제 요청과 매칭되는 라우터 수도 검사합니다.
+        path = re.sub(r"\{[^}]+\}", "1", template)
+        scope = {"type": "http", "method": method, "path": path, "root_path": ""}
+        matches = [route for route in app.routes if route.matches(scope)[0] is Match.FULL]
+        assert len(matches) == 1, (method, template)
