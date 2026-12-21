@@ -1,0 +1,199 @@
+import json
+import re
+from io import BytesIO
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from openpyxl import Workbook, load_workbook
+from pydantic import TypeAdapter, ValidationError
+
+from core.exceptions import AppException, ErrorCode
+from main import app
+from schemas.accounts import Invitation
+from schemas.tasks import Task
+from services import advice_provider, neis, school_exports, streams, tasks
+from services.account_imports import parse_accounts
+
+
+def test_partd_contract_routes_registered_once():
+    text = Path("docs/V2_API_CONTRACT.md").read_text()
+    sections = re.findall(
+        r"^### \[((?:GRAD-01|USER-0[1-8]|NEIS-0[1-4]|TASK-0[1-4]|STAT-0[1-3]|AI-0[1-7]))\][^\n]+\n- .*?: `([A-Z]+) (/api/v2/[^\x60]+)`",
+        text,
+        re.MULTILINE,
+    )
+    assert len(sections) == 27
+    schema = app.openapi()["paths"]
+    for code, verb, path in sections:
+        assert verb.lower() in schema[path], code
+        assert schema[path][verb.lower()]["security"], code
+
+
+def book(*rows):
+    stream = BytesIO()
+    workbook = Workbook()
+    for row in rows:
+        workbook.active.append(row)
+    workbook.save(stream)
+    return stream.getvalue()
+
+
+@pytest.mark.security
+@pytest.mark.parametrize("value", ["=1+2", " +2", "@SUM(1)", "-1", "\t안녕"])
+def test_untrusted_workbook(value):
+    with pytest.raises(AppException):
+        parse_accounts(book(["아이디", "이름", "이메일"], ["abc", value, "student@example.org"]), False)
+
+
+def test_student_identifiers_and_duplicate_seats():
+    headers = ["아이디", "이름", "이메일", "학생고유번호", "학년", "반", "번호"]
+    first = ["s01", "동명", "one@example.org", "001", 2.0, 2, 1]
+    second = ["s02", "동명", "two@example.org", "002", 2, 2, 2]
+    rows = parse_accounts(book(headers, first, second), True)
+    assert [r.student_uid for r in rows] == ["001", "002"]
+    for index in [0, 2, 3, 6]:
+        conflict = second.copy()
+        conflict[index] = first[index]
+        with pytest.raises(AppException) as err:
+            parse_accounts(book(headers, first, conflict), True)
+        assert err.value.error_code == ErrorCode.CONFLICT
+
+
+@pytest.mark.security
+def test_batch_and_invitation_boundaries():
+    with pytest.raises(ValidationError):
+        Invitation(role="admin", count=1)
+    adapter = TypeAdapter(Task)
+    with pytest.raises(ValidationError):
+        adapter.validate_python({"task_type": "STORAGE_GC", "payload": {"path": "untrusted"}})
+    teacher = SimpleNamespace(role="teacher")
+    for task, payload in [
+        ("STORAGE_GC", {}),
+        ("NEIS_SYNC", {"year": 2026, "grade": 1}),
+        ("SCORE_RECALCULATE", {"year": 2026}),
+        ("ANNUAL_PROMOTION", {"target_year": 2027, "roster_token": "test"}),
+        ("EXCEL_UPLOAD", {"file_base64": "abcd"}),
+    ]:
+        with pytest.raises(AppException) as err:
+            tasks.authorize_task(teacher, adapter.validate_python({"task_type": task, "payload": payload}))
+        assert err.value.error_code == ErrorCode.FORBIDDEN
+    tasks.authorize_task(
+        teacher, adapter.validate_python({"task_type": "EXCEL_UPLOAD", "payload": {"preview_token": "a" * 64}})
+    )
+
+
+@pytest.mark.security
+async def test_slot_exhaustion_and_logout(redis_wrapper):
+    for i in range(4):
+        await tasks.reserve(redis_wrapper, str(i))
+    with pytest.raises(AppException) as err:
+        await tasks.reserve(redis_wrapper, "overflow")
+    assert err.value.error_code == ErrorCode.SERVICE_UNAVAILABLE
+    actor = SimpleNamespace(jti="xyz", uuid="a", exp=4102444800, iat=1)
+    assert await streams.alive(actor, redis_wrapper)
+    await redis_wrapper.setex("blacklist:xyz", 60, "1")
+    assert not await streams.alive(actor, redis_wrapper)
+
+
+@pytest.mark.security
+async def test_auth_before_multipart_and_sse(redis_wrapper, monkeypatch):
+    from core.database import get_redis
+
+    monkeypatch.setitem(app.dependency_overrides, get_redis, lambda: redis_wrapper)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        for path in ("students", "teachers"):
+            response = await client.post(
+                "/api/v2/admin/users/batch/" + path, content=b"invalid", headers={"Content-Type": "multipart/form-data"}
+            )
+            assert response.status_code == 401
+        assert (await client.get("/api/v2/notifications/stream")).status_code == 401
+
+
+@pytest.mark.security
+def test_stats_export_grade_separation_and_safe_cells():
+    students = [
+        {"grade": grade, "cert_status": "달성", "areas": [{"name": "=formula", "status": "달성"}]}
+        for grade in [1, 1, 2]
+    ]
+    rows = list(school_exports.stats_rows(2026, students))
+    assert [r[2] for r in rows[1:]] == [2, 1]
+    content = school_exports.render(rows, "xlsx")
+    assert load_workbook(BytesIO(content)).active["G2"].value == "'=formula"
+    assert "'=formula" in school_exports.render(rows, "csv").decode("utf-8-sig")
+    assert school_exports.render(rows, "pdf").startswith(b"%PDF")
+
+
+@pytest.mark.security
+@pytest.mark.parametrize("provider", ["openai", "gemini"])
+async def test_advice_allowlist_and_fallback(monkeypatch, provider):
+    config = SimpleNamespace(
+        AI_PROVIDER=provider, AI_MODEL="test-model", OPENAI_API_KEY="test", GEMINI_API_KEY="test", AI_TIMEOUT_SECONDS=1
+    )
+    monkeypatch.setattr(advice_provider, "get_settings", lambda: config)
+
+    async def request(method, url, **kw):
+        assert method == "POST" and url.startswith("https://" + kw["allowed_hosts"][0] + "/")
+        assert "secret@example.org" not in json.dumps(kw["json"])
+        return httpx.Response(
+            200,
+            request=httpx.Request(method, url),
+            json={
+                "choices": [{"message": {"content": "안내"}}],
+                "candidates": [{"content": {"parts": [{"text": "안내"}]}}],
+            },
+        )
+
+    monkeypatch.setattr(advice_provider, "safe_http_request", request)
+    focus = advice_provider.topics("봉사 secret@example.org")
+    result = await advice_provider.advise({"reply": "답변"}, "reply", "상담", focus)
+    assert not result["fallback_used"] and "안내" in result["reply"]
+    monkeypatch.setattr(advice_provider, "safe_http_request", AsyncMock(side_effect=TimeoutError))
+    result = await advice_provider.advise({"reply": "답변"}, "reply", "상담", focus)
+    assert result["fallback_used"] and result["reply"] == "답변"
+
+
+async def test_neis_missing_configuration(monkeypatch, tmp_path):
+    monkeypatch.setattr(neis, "get_settings", lambda: SimpleNamespace(NEIS_API_KEY=""))
+    monkeypatch.setattr(neis, "INBOX", tmp_path)
+    with pytest.raises(AppException) as err:
+        await neis.school_info()
+    assert err.value.error_code == ErrorCode.SERVICE_UNAVAILABLE
+    with pytest.raises(AppException):
+        neis.roster(2026)
+
+
+@pytest.mark.security
+async def test_role_isolation_and_fail_closed(monkeypatch, db_conn, redis_wrapper, raw_redis):
+    from core.database import get_redis
+    from core.security import create_access_token
+    from services import volunteer_db
+
+    async def session():
+        yield db_conn
+
+    monkeypatch.setattr(volunteer_db, "get_db", session)
+    monkeypatch.setitem(app.dependency_overrides, get_redis, lambda: redis_wrapper)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+
+        def login(login_id):
+            user = next(u for u in db_conn.state.users if u["id"] == login_id)
+            client.headers["Authorization"] = "Bearer " + create_access_token(user["uuid"])
+            return user
+
+        login("student21")
+        assert (await client.get("/api/v2/admin/users")).status_code == 403
+        assert (await client.post("/api/v2/ai/teacher/review-draft", json={"submission_id": 1})).status_code == 403
+        login("homeroom21")
+        assert (await client.get("/api/v2/admin/overview")).status_code == 403
+        admin = login("admin01")
+        assert (await client.post("/api/v2/ai/teacher/review-draft", json={"submission_id": 1})).status_code == 403
+        result = await client.post("/api/v2/admin/recalculate", json={"year": 2026, "granted_score": 90})
+        assert result.status_code == 400
+        admin["must_change_password"] = True
+        assert (await client.get("/api/v2/admin/users")).status_code == 403
+        admin["must_change_password"] = False
+        raw_redis.fail_with = TimeoutError()
+        assert (await client.get("/api/v2/admin/users")).status_code == 503

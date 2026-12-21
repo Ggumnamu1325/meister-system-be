@@ -47,6 +47,10 @@ security:
 - BearerAuth: []
 components:
   securitySchemes:
+    PartDStreamTicket:
+      type: apiKey
+      in: query
+      name: ticket
     BearerAuth:
       type: http
       scheme: bearer
@@ -223,6 +227,322 @@ components:
         application/json:
           schema: *id001
   schemas:
+    PartDDeactivate:
+      properties:
+        reason:
+          type: string
+          maxLength: 255
+          minLength: 1
+          pattern: \S
+      additionalProperties: false
+      type: object
+      required:
+      - reason
+    PartDInvitation:
+      properties:
+        role:
+          type: string
+          enum:
+          - student
+          - teacher
+        count:
+          type: integer
+          maximum: 200.0
+          minimum: 1.0
+        expires_days:
+          type: integer
+          maximum: 365.0
+          minimum: 1.0
+          default: 14
+        memo:
+          type: string
+          maxLength: 255
+          nullable: true
+      additionalProperties: false
+      type: object
+      required:
+      - role
+      - count
+    PartDNeisSync:
+      properties:
+        year:
+          type: integer
+          maximum: 9998.0
+          minimum: 1000.0
+        grade:
+          type: integer
+          maximum: 3.0
+          minimum: 1.0
+        class_no:
+          type: integer
+          maximum: 127.0
+          minimum: 1.0
+          nullable: true
+        roster_base64:
+          type: string
+          maxLength: 2000000
+          minLength: 4
+          nullable: true
+      additionalProperties: false
+      type: object
+      required:
+      - year
+      - grade
+    PartDAccountUpload:
+      properties:
+        file_base64:
+          type: string
+          maxLength: 2000000
+          minLength: 4
+        target_year:
+          type: integer
+          maximum: 9998.0
+          minimum: 1000.0
+          nullable: true
+      additionalProperties: false
+      type: object
+      required:
+      - file_base64
+    PartDImportConfirm:
+      properties:
+        preview_token:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+        skip_errors:
+          type: boolean
+          default: false
+      additionalProperties: false
+      type: object
+      required:
+      - preview_token
+    PartDExcelTask:
+      properties:
+        task_type:
+          type: string
+          enum:
+          - EXCEL_UPLOAD
+        payload:
+          anyOf:
+          - $ref: '#/components/schemas/PartDAccountUpload'
+          - $ref: '#/components/schemas/PartDImportConfirm'
+      additionalProperties: false
+      type: object
+      required:
+      - task_type
+      - payload
+    PartDNeisTask:
+      properties:
+        task_type:
+          type: string
+          enum:
+          - NEIS_SYNC
+        payload:
+          $ref: '#/components/schemas/PartDNeisSync'
+      additionalProperties: false
+      type: object
+      required:
+      - task_type
+      - payload
+    PartDRecalculate:
+      properties:
+        year:
+          type: integer
+          maximum: 9998.0
+          minimum: 1000.0
+        grade:
+          type: integer
+          maximum: 3.0
+          minimum: 1.0
+          nullable: true
+        fix_anomalies:
+          type: boolean
+          default: false
+      additionalProperties: false
+      type: object
+      required:
+      - year
+    PartDScoreTask:
+      properties:
+        task_type:
+          type: string
+          enum:
+          - SCORE_RECALCULATE
+        payload:
+          $ref: '#/components/schemas/PartDRecalculate'
+      additionalProperties: false
+      type: object
+      required:
+      - task_type
+      - payload
+    PartDRosterRequest:
+      properties:
+        target_year:
+          type: integer
+          maximum: 9998.0
+          minimum: 1000.0
+        roster_token:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,128}$
+      additionalProperties: false
+      type: object
+      required:
+      - target_year
+      - roster_token
+    PartDPromotionTask:
+      properties:
+        task_type:
+          type: string
+          enum:
+          - ANNUAL_PROMOTION
+        payload:
+          $ref: '#/components/schemas/PartDRosterRequest'
+      additionalProperties: false
+      type: object
+      required:
+      - task_type
+      - payload
+    PartDStorageGcRequest:
+      properties:
+        max_age_seconds:
+          type: integer
+          maximum: 31536000.0
+          minimum: 60.0
+          description: 미참조 경과 기준(초, 기본 1시간)
+          default: 3600
+        grace_period_hours:
+          type: integer
+          maximum: 8760.0
+          minimum: 1.0
+          nullable: true
+        dry_run:
+          type: boolean
+          description: 시뮬레이션 모드 여부 (기본 True — 안전 기본값)
+          default: true
+      additionalProperties: false
+      type: object
+      description: '[STOR-GC] 스토리지 고아 파일 정리 요청.'
+    PartDStorageTask:
+      properties:
+        task_type:
+          type: string
+          enum:
+          - STORAGE_GC
+        payload:
+          $ref: '#/components/schemas/PartDStorageGcRequest'
+      additionalProperties: false
+      type: object
+      required:
+      - task_type
+    PartDClassification:
+      properties:
+        detail:
+          type: string
+          maxLength: 200
+          minLength: 1
+          pattern: \S
+        description:
+          type: string
+          maxLength: 3000
+          default: ''
+      additionalProperties: false
+      type: object
+      required:
+      - detail
+    PartDRecommendation:
+      properties:
+        student_id:
+          type: integer
+          maximum: 2147483647.0
+          minimum: 1.0
+      additionalProperties: false
+      type: object
+      required:
+      - student_id
+    PartDChat:
+      properties:
+        message:
+          type: string
+          maxLength: 2000
+          minLength: 1
+          pattern: \S
+        conversation_id:
+          type: string
+          pattern: ^[a-zA-Z0-9_-]{1,64}$
+          nullable: true
+      additionalProperties: false
+      type: object
+      required:
+      - message
+    PartDReviewDraft:
+      properties:
+        submission_id:
+          type: integer
+          maximum: 2147483647.0
+          minimum: 1.0
+      additionalProperties: false
+      type: object
+      required:
+      - submission_id
+    PartDClassChat:
+      properties:
+        message:
+          type: string
+          maxLength: 2000
+          minLength: 1
+          pattern: \S
+        conversation_id:
+          type: string
+          pattern: ^[a-zA-Z0-9_-]{1,64}$
+          nullable: true
+        grade:
+          type: integer
+          maximum: 3.0
+          minimum: 1.0
+        class_no:
+          type: integer
+          maximum: 127.0
+          minimum: 1.0
+      additionalProperties: false
+      type: object
+      required:
+      - message
+      - grade
+      - class_no
+    PartDYearGrade:
+      properties:
+        year:
+          type: integer
+          maximum: 9998.0
+          minimum: 1000.0
+        grade:
+          type: integer
+          maximum: 3.0
+          minimum: 1.0
+          nullable: true
+      additionalProperties: false
+      type: object
+      required:
+      - year
+    PartDAnomalyAudit:
+      properties:
+        year:
+          type: integer
+          maximum: 9998.0
+          minimum: 1000.0
+        threshold:
+          type: number
+          maximum: 1.0
+          minimum: 0.0
+          default: 0.8
+        limit:
+          type: integer
+          maximum: 200.0
+          minimum: 1.0
+          default: 50
+      additionalProperties: false
+      type: object
+      required:
+      - year
     ErrorDetail:
       type: object
       properties:
@@ -8243,24 +8563,39 @@ paths:
     get:
       tags: &id009
       - Part D - Admin Ops & AI
-      summary: 졸업생 2년 보관 이력 및 만료 예정 목록 조회
-      description: 졸업일로부터 2년간 보관 중인 졸업생의 최종 점수, 인증 수여 상태 및 보관 만료 예정일(retention_until)을
-        조회합니다.
+      summary: 졸업생 2년 보관 목록 조회
       parameters:
       - name: graduation_year
         in: query
         required: false
         schema:
           type: integer
-          example: 2025
-      - name: retention_expired_only
+          maximum: 9998
+          minimum: 1000
+          nullable: true
+      - name: search
         in: query
         required: false
         schema:
-          type: boolean
-          default: false
-      - $ref: '#/components/parameters/PageParam'
-      - $ref: '#/components/parameters/SizeParam'
+          type: string
+          maxLength: 100
+          nullable: true
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 10000
+          minimum: 1
+          default: 1
+      - name: size
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 1
+          default: 20
       responses:
         '200':
           description: 졸업생 보관 이력 조회 성공
@@ -8382,11 +8717,16 @@ paths:
   /admin/overview:
     get:
       tags: *id009
-      summary: 학교 역량인증 총괄 현황 통계 조회
-      description: 전교생 수, 학년별/영역별 인증 달성자 수, 미달자 수, 미심사 건수 및 최근 감사 로그 요약을 대시보드 형태로
-        조회합니다.
+      summary: 전교생 학교 총괄 현황 요약 조회
       parameters:
-      - $ref: '#/components/parameters/YearParam'
+      - name: year
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 9998
+          minimum: 1000
+          nullable: true
       responses:
         '200':
           description: 총괄 통계 조회 성공
@@ -8402,21 +8742,32 @@ paths:
   /admin/export/stats:
     get:
       tags: *id009
-      summary: 학교 인증 통계 파일 내보내기 (다운로드 서명 티켓 발급)
-      description: 전교생 역량인증 및 상벌점 통계를 XLSX, CSV 또는 PDF로 내보내기 위한 60초 일회용 다운로드 티켓을 발급합니다.
-        학년별 영역 배점 차이를 엄격히 분리하여 왜곡을 방지합니다.
+      summary: 학교 인증 통계 파일 내보내기 (Bug 5 해결)
       parameters:
-      - $ref: '#/components/parameters/YearParam'
-      - $ref: '#/components/parameters/GradeParam'
+      - name: year
+        in: query
+        required: true
+        schema:
+          type: integer
+          maximum: 9998
+          minimum: 1000
+      - name: grade
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 3
+          minimum: 1
+          nullable: true
       - name: format
         in: query
         required: false
         schema:
-          type: string
           enum:
           - xlsx
-          - csv
           - pdf
+          - csv
+          type: string
           default: xlsx
       responses:
         '200':
@@ -8433,30 +8784,13 @@ paths:
   /admin/recalculate:
     post:
       tags: *id009
-      summary: 전교생 점수 일괄 재계산 및 이상치 보정
-      description: 평가 기준이나 등급 급간 변경 시 전교생(또는 특정 학년)의 점수를 calculator SSOT 엔진으로 일괄 재집계합니다.
-        fix_anomalies=true 시 이상치를 submissions_logs 스키마에 맞춰 정확히 기록 및 보정합니다.
+      summary: 전교생 점수 일괄 재계산 (Bug 1 해결)
       requestBody:
-        required: true
         content:
           application/json:
             schema:
-              type: object
-              properties:
-                year:
-                  type: integer
-                  example: 2026
-                grade:
-                  type: integer
-                  nullable: true
-                student_id:
-                  type: integer
-                  nullable: true
-                fix_anomalies:
-                  type: boolean
-                  default: false
-              required:
-              - year
+              $ref: '#/components/schemas/PartDRecalculate'
+        required: true
       responses:
         '200':
           description: 점수 재계산 완료
@@ -8474,29 +8808,27 @@ paths:
   /batch/tasks:
     post:
       tags: *id009
-      summary: 비동기 대용량 배치 작업 생성
-      description: 대용량 학생 등록, 실적 엑셀 등록, 전교생 재계산 등 장시간 소요 작업을 백그라운드 태스크로 등록하고 task_id를
-        발급합니다.
+      summary: 대용량 비동기 배치 작업 생성
+      description: 교사는 본인 봉사 실적 미리보기 토큰의 EXCEL_UPLOAD만 허용됩니다. 나머지 작업은 관리자 전용입니다.
       requestBody:
-        required: true
         content:
           application/json:
             schema:
-              type: object
-              properties:
-                task_type:
-                  type: string
-                  enum:
-                  - EXCEL_STUDENTS_BATCH
-                  - EXCEL_SUBMISSIONS_BATCH
-                  - EXCEL_VOLUNTEER_BATCH
-                  - RECALCULATE_SCORES
-                  - NEIS_SYNC
-                payload:
-                  type: object
-              required:
-              - task_type
-              - payload
+              oneOf:
+              - $ref: '#/components/schemas/PartDExcelTask'
+              - $ref: '#/components/schemas/PartDNeisTask'
+              - $ref: '#/components/schemas/PartDScoreTask'
+              - $ref: '#/components/schemas/PartDPromotionTask'
+              - $ref: '#/components/schemas/PartDStorageTask'
+              discriminator:
+                propertyName: task_type
+                mapping:
+                  EXCEL_UPLOAD: '#/components/schemas/PartDExcelTask'
+                  NEIS_SYNC: '#/components/schemas/PartDNeisTask'
+                  SCORE_RECALCULATE: '#/components/schemas/PartDScoreTask'
+                  ANNUAL_PROMOTION: '#/components/schemas/PartDPromotionTask'
+                  STORAGE_GC: '#/components/schemas/PartDStorageTask'
+        required: true
       responses:
         '202':
           description: 배치 작업 등록 완료 (비동기 처리 시작)
@@ -8514,11 +8846,14 @@ paths:
   /batch/tasks/{task_id}:
     get:
       tags: *id009
-      summary: 비동기 작업 상태 및 진행률 폴링 조회
-      description: 발급된 task_id의 진행률(0~100%), 처리 건수, 총 건수, 오류 건수 및 완료 시 오류 CSV 다운로드
-        티켓을 조회합니다.
+      summary: 비동기 작업 상태 폴링
       parameters:
-      - $ref: '#/components/parameters/TaskIdPath'
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,36}$
       responses:
         '200':
           description: 작업 상태 조회 성공
@@ -8534,11 +8869,18 @@ paths:
   /batch/tasks/{task_id}/progress:
     get:
       tags: *id009
-      summary: SSE 기반 비동기 작업 진행률 실시간 스트림
-      description: Server-Sent Events (SSE)를 통해 백그라운드 배치 작업의 진행 상황을 실시간 스트리밍으로 수신합니다.
-        (3초 주기 keep-alive ping 포함)
+      summary: SSE 실시간 작업 진행률 스트림
+      description: Bearer 인증 또는 일회용 SSE 티켓으로 접속합니다.
+      security:
+      - BearerAuth: []
+      - PartDStreamTicket: []
       parameters:
-      - $ref: '#/components/parameters/TaskIdPath'
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{1,36}$
       responses:
         '200':
           description: SSE 이벤트 스트림 연결 성공
@@ -8561,9 +8903,21 @@ paths:
   /notifications/stream:
     get:
       tags:
-      - Part C - Volunteer & Points
-      summary: SSE 기반 실시간 사용자 알림 스트림
-      description: 벌점 10/20점 단계 경고 알림, 증빙 심사 완료 알림 등을 실시간 SSE 채널로 푸시 수신합니다.
+      - Part D - Admin Ops & AI
+      summary: SSE 사용자 실시간 알림 스트림
+      description: Bearer 인증 또는 일회용 SSE 티켓으로 접속합니다.
+      security:
+      - BearerAuth: []
+      - PartDStreamTicket: []
+      parameters:
+      - name: last-event-id
+        in: header
+        required: false
+        schema:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 0
+          nullable: true
       responses:
         '200':
           description: SSE 알림 스트림 연결 성공
@@ -8585,24 +8939,13 @@ paths:
   /ai/classify-submission:
     post:
       tags: *id009
-      summary: 증빙자료 평가 영역 및 세부 항목 AI 자동 분류
-      description: 학생이 입력한 활동명과 설명을 분석하여 가장 부합하는 5대 공식 영역 및 세부 평가 항목을 자동 추천합니다. PII
-        자동 마스킹 및 LLM 지연 시 내장 규칙 엔진 자동 폴백을 적용합니다.
+      summary: 제출 증빙 5개 영역 자동 분류 및 추천
       requestBody:
-        required: true
         content:
           application/json:
             schema:
-              type: object
-              properties:
-                detail:
-                  type: string
-                  example: 2026년 정기 정보처리기능사 실기 최종 합격
-                description:
-                  type: string
-                  example: 한국산업인력공단 발행 국가기술자격증 합격확인서 첨부
-              required:
-              - detail
+              $ref: '#/components/schemas/PartDClassification'
+        required: true
       responses:
         '200':
           description: AI 분류 추천 성공
@@ -8620,25 +8963,13 @@ paths:
   /ai/student/chat:
     post:
       tags: *id009
-      summary: 학생 맞춤형 역량 달성 상담 AI 챗봇
-      description: 학생의 당해 학년도 및 3년 누적 역량인증 취득 현황과 봉사시간 데이터를 RAG 컨텍스트로 결합하여 1:1 맞춤형
-        취득 전략 상담을 제공합니다. (대화방 소유권 엄격 격리)
+      summary: 학생 맞춤형 RAG 상담 챗봇
       requestBody:
-        required: true
         content:
           application/json:
             schema:
-              type: object
-              properties:
-                message:
-                  type: string
-                  example: 제가 3학년 졸업까지 어떤 영역을 더 보완해야 하나요?
-                conversation_id:
-                  type: string
-                  format: uuid
-                  nullable: true
-              required:
-              - message
+              $ref: '#/components/schemas/PartDChat'
+        required: true
       responses:
         '200':
           description: AI 상담 응답 성공
@@ -8658,19 +8989,13 @@ paths:
   /ai/student/recommendations:
     post:
       tags: *id009
-      summary: 학생 미달 영역 진단 및 맞춤 활동 추천
-      description: 학생의 현재 등급 미달 영역(unmet_areas)을 진단하고, 취득 가능한 교내외 자격증, 프로그램, 봉사활동을
-        추천합니다.
+      summary: 학생 취약 영역 진단 및 맞춤 활동 추천
       requestBody:
-        required: false
         content:
           application/json:
             schema:
-              type: object
-              properties:
-                student_id:
-                  type: integer
-                  nullable: true
+              $ref: '#/components/schemas/PartDRecommendation'
+        required: true
       responses:
         '200':
           description: AI 활동 추천 성공
@@ -8686,39 +9011,13 @@ paths:
   /ai/teacher/review-draft:
     post:
       tags: *id009
-      summary: 교사용 증빙 심사의견 및 배점 AI 초안 작성
-      description: 교사가 증빙을 심사할 때 지침 기준과 학생 제출 내용을 대조 분석하여 권장 승인 상태, 배점 제안, 검토 의견 초안을
-        생성합니다.
+      summary: 교사용 증빙 심사의견 및 배점 초안 작성
       requestBody:
-        required: true
         content:
           application/json:
             schema:
-              type: object
-              properties:
-                submission_id:
-                  type: integer
-                  example: 501
-                area:
-                  type: string
-                  example: 전문기술역량
-                item_name:
-                  type: string
-                  example: 정보처리기능사 취득
-                detail:
-                  type: string
-                  example: 2026년 정기 1회 기능사 합격
-                description:
-                  type: string
-                  example: 합격확인서 첨부
-                max_score:
-                  type: number
-                  example: 50.0
-              required:
-              - submission_id
-              - area
-              - item_name
-              - max_score
+              $ref: '#/components/schemas/PartDReviewDraft'
+        required: true
       responses:
         '200':
           description: AI 심사 초안 생성 완료
@@ -8736,31 +9035,13 @@ paths:
   /ai/teacher/chat:
     post:
       tags: *id009
-      summary: 교사용 학급 지도 Copilot 챗봇
-      description: 정담임/부담임의 담당 학급(또는 관리자의 전교) 학생 인증 및 상벌점 현황 데이터를 기반으로 미달자 지도 방안, 집중 관리 대상을 상담하는
-        Copilot 챗봇입니다. (정담임/부담임의 타 학급 조회 시 403 FORBIDDEN_CLASS_ACCESS 차단)
+      summary: 교사용 학급 지도 Copilot 챗봇 (학급 격리 강제)
       requestBody:
-        required: true
         content:
           application/json:
             schema:
-              type: object
-              properties:
-                message:
-                  type: string
-                  example: 우리 반에서 벌점 10점 초과자 및 봉사 미달 위험군 학생 현황 알려줘
-                conversation_id:
-                  type: string
-                  format: uuid
-                  nullable: true
-                grade:
-                  type: integer
-                  nullable: true
-                class_no:
-                  type: integer
-                  nullable: true
-              required:
-              - message
+              $ref: '#/components/schemas/PartDClassChat'
+        required: true
       responses:
         '200':
           description: AI 교사 상담 응답 성공
@@ -8778,24 +9059,13 @@ paths:
   /ai/admin/summary-report:
     post:
       tags: *id009
-      summary: 관리자 학년도 종합 분석 보고서 AI 자동 생성
-      description: 전교생 인증 통계, 영역별 취득률, 취약 영역 및 전년 대비 추세를 종합 분석하여 마크다운 포맷의 총괄 보고서 및
-        학교장 결재용 개선 권고안을 생성합니다.
+      summary: 관리자 학년도 총괄 리포트 생성
       requestBody:
-        required: true
         content:
           application/json:
             schema:
-              type: object
-              properties:
-                year:
-                  type: integer
-                  example: 2026
-                grade:
-                  type: integer
-                  nullable: true
-              required:
-              - year
+              $ref: '#/components/schemas/PartDYearGrade'
+        required: true
       responses:
         '200':
           description: AI 총괄 리포트 생성 성공
@@ -8813,27 +9083,13 @@ paths:
   /ai/admin/audit-anomalies:
     post:
       tags: *id009
-      summary: 부정 의심 제출 및 이상 징후 AI 교차 감사
-      description: 5대 감사 룰(배점 만점 초과, 비활성 항목 승인, 동일 증빙 중복 제출, 3초 이내 초고속 심사, 과다 상벌점
-        몰아주기)을 기반으로 전체 제출 데이터를 교차 분석하여 이상치 리포트를 생성합니다.
+      summary: 부정 의심 제출 및 이상 징후 감사
       requestBody:
-        required: true
         content:
           application/json:
             schema:
-              type: object
-              properties:
-                year:
-                  type: integer
-                  example: 2026
-                threshold:
-                  type: number
-                  default: 20.0
-                limit:
-                  type: integer
-                  default: 50
-              required:
-              - year
+              $ref: '#/components/schemas/PartDAnomalyAudit'
+        required: true
       responses:
         '200':
           description: 이상 징후 감사 완료
@@ -9304,19 +9560,33 @@ paths:
     get:
       tags:
       - Part D - Admin Ops & AI
-      summary: 회원가입 초대 코드 목록 조회
-      description: 생성된 회원가입 초대 코드 목록, 역할, 만료일 및 사용 여부를 조회합니다.
+      summary: 초대 코드 목록 조회
       parameters:
       - name: role
         in: query
         required: false
         schema:
-          type: string
           enum:
           - student
           - teacher
-      - $ref: '#/components/parameters/PageParam'
-      - $ref: '#/components/parameters/SizeParam'
+          type: string
+          nullable: true
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 10000
+          minimum: 1
+          default: 1
+      - name: size
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 1
+          default: 20
       responses:
         '200':
           description: 초대 코드 목록 조회 성공
@@ -9332,35 +9602,13 @@ paths:
     post:
       tags:
       - Part D - Admin Ops & AI
-      summary: 회원가입 초대 코드 일괄 생성
-      description: 지정된 역할(학생 또는 교사)의 회원가입용 일회용 초대 코드를 N개 일괄 발급합니다.
+      summary: 회원가입 초대 코드 발급
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
-              properties:
-                role:
-                  type: string
-                  enum:
-                  - student
-                  - teacher
-                  example: student
-                count:
-                  type: integer
-                  minimum: 1
-                  maximum: 200
-                  example: 80
-                expires_days:
-                  type: integer
-                  default: 14
-                memo:
-                  type: string
-                  example: 2026학년도 신입생 가입 초대
-              required:
-              - role
-              - count
+              $ref: '#/components/schemas/PartDInvitation'
       responses:
         '201':
           description: 초대 코드 생성 완료
@@ -9380,13 +9628,14 @@ paths:
       tags:
       - Part D - Admin Ops & AI
       summary: 초대 코드 폐기
-      description: 미사용 상태의 초대 코드를 강제 만료/폐기합니다.
       parameters:
       - name: code
         in: path
         required: true
         schema:
           type: string
+          minLength: 3
+          maxLength: 64
       responses:
         '200':
           description: 초대 코드 폐기 완료
@@ -9406,21 +9655,19 @@ paths:
       tags:
       - Part D - Admin Ops & AI
       summary: 사용자 계정 비활성화 (Soft-Delete)
-      description: 관리자가 사용자 계정을 비활성화(is_deleted=true) 처리하고 모든 활성 세션을 즉시 무효화합니다.
       parameters:
-      - $ref: '#/components/parameters/UserUuidPath'
+      - name: user_uuid
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
-              properties:
-                reason:
-                  type: string
-                  example: 전출/퇴학 처리에 따른 계정 비활성화
-              required:
-              - reason
+              $ref: '#/components/schemas/PartDDeactivate'
       responses:
         '200':
           description: 계정 비활성화 완료
@@ -9443,9 +9690,13 @@ paths:
       tags:
       - Part D - Admin Ops & AI
       summary: 사용자 계정 복구
-      description: 비활성화(Soft-Delete) 상태인 사용자 계정을 정상 복구(is_deleted=false)합니다.
       parameters:
-      - $ref: '#/components/parameters/UserUuidPath'
+      - name: user_uuid
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
       responses:
         '200':
           description: 계정 복구 완료
@@ -9467,11 +9718,7 @@ paths:
     get:
       tags:
       - Part D - Admin Ops & AI
-      summary: NEIS 학교 / 학급 / 교원 정보 연동 조회
-      description: 교육행정정보시스템(NEIS) Open API를 연동하여 학교 기본 정보, 학급 목록, 교원 명단을 조회합니다.
-      parameters:
-      - $ref: '#/components/parameters/YearParam'
-      - $ref: '#/components/parameters/GradeParam'
+      summary: NEIS 학교 기본 정보 조회
       responses:
         '200':
           description: NEIS 정보 조회 성공
@@ -9488,28 +9735,14 @@ paths:
     post:
       tags:
       - Part D - Admin Ops & AI
-      summary: NEIS 학급 학생 일괄 동기화
-      description: NEIS 학급 명렬 데이터를 바탕으로 학생 계정 및 학적 레코드를 일괄 동기화/생성합니다.
+      summary: NEIS 학생 명렬 일괄 동기화
+      description: 관리자가 제공한 명렬 XLSX 또는 서버에 준비한 학년도별 명렬로만 동기화합니다.
       requestBody:
-        required: true
         content:
           application/json:
             schema:
-              type: object
-              properties:
-                year:
-                  type: integer
-                  example: 2026
-                grade:
-                  type: integer
-                  example: 1
-                class_no:
-                  type: integer
-                  example: 1
-              required:
-              - year
-              - grade
-              - class_no
+              $ref: '#/components/schemas/PartDNeisSync'
+        required: true
       responses:
         '200':
           description: NEIS 학생 동기화 완료
@@ -9528,21 +9761,23 @@ paths:
     get:
       tags:
       - Part D - Admin Ops & AI
-      summary: NEIS 생활기록부 입력 양식 결과 내보내기
-      description: 인증제 최종 평가 결과를 NEIS 생활기록부 '개인별 세부능력 및 특기사항' 입력 서식에 맞춰 XLSX/TXT 파일로
-        내보내기 위한 다운로드 티켓을 발급합니다.
+      summary: NEIS 생기부 세특 반영 서식 내보내기
       parameters:
-      - $ref: '#/components/parameters/YearParam'
-      - $ref: '#/components/parameters/GradeParam'
-      - name: format
+      - name: year
+        in: query
+        required: true
+        schema:
+          type: integer
+          maximum: 9998
+          minimum: 1000
+      - name: grade
         in: query
         required: false
         schema:
-          type: string
-          enum:
-          - xlsx
-          - txt
-          default: xlsx
+          type: integer
+          maximum: 3
+          minimum: 1
+          nullable: true
       responses:
         '200':
           description: NEIS 결과 내보내기 티켓 발급 성공
@@ -9560,26 +9795,23 @@ paths:
       tags:
       - Part D - Admin Ops & AI
       summary: NEIS 개설 학급 목록 조회
-      description: NEIS API를 통해 학교에 등록된 학년별 개설 학급 목록 및 담임교사 정보를 조회합니다.
       parameters:
       - name: year
         in: query
         required: false
         schema:
           type: integer
-          example: 2026
-        description: 조회 학년도
+          maximum: 9998
+          minimum: 1000
+          nullable: true
       - name: grade
         in: query
         required: false
         schema:
           type: integer
-          enum:
-          - 1
-          - 2
-          - 3
-          example: 2
-        description: 조회 학년
+          maximum: 3
+          minimum: 1
+          nullable: true
       responses:
         '200':
           description: 학급 목록 조회 성공
@@ -9891,33 +10123,46 @@ paths:
       tags:
       - Part D - Admin Ops & AI
       summary: 사용자 계정 목록 페이징 조회
-      description: 관리자가 가입된 전체 사용자(학생, 교원, 관리자) 목록을 역할, 삭제 여부, 검색어로 필터링하여 페이징 조회합니다.
       parameters:
       - name: role
         in: query
         required: false
         schema:
-          type: string
           enum:
           - student
           - teacher
           - admin
-        description: 역할 필터
+          type: string
+          nullable: true
       - name: is_deleted
         in: query
         required: false
         schema:
           type: boolean
           default: false
-        description: 비활성화(Soft-Delete) 계정 포함 여부
       - name: search
         in: query
         required: false
         schema:
           type: string
-        description: 이름 또는 ID/이메일 검색어
-      - $ref: '#/components/parameters/PageParam'
-      - $ref: '#/components/parameters/SizeParam'
+          maxLength: 100
+          nullable: true
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 10000
+          minimum: 1
+          default: 1
+      - name: size
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 1
+          default: 20
       responses:
         '200':
           description: 사용자 목록 조회 성공
@@ -9936,25 +10181,23 @@ paths:
       tags:
       - Part D - Admin Ops & AI
       summary: 학생 명단 Excel 일괄 등록
-      description: 관리자가 신입생 및 재학생 명단 Excel 파일을 일괄 업로드하여 학생 사용자 계정과 기본 학적 정보를 일괄 생성합니다.
       requestBody:
-        required: true
         content:
           multipart/form-data:
             schema:
-              type: object
               properties:
                 file:
                   type: string
                   format: binary
-                  description: 학생 명단 Excel 파일 (.xlsx)
                 target_year:
                   type: integer
-                  example: 2026
-                  description: 등록 대상 학년도
+                  maximum: 9998.0
+                  minimum: 1000.0
+              type: object
               required:
               - file
               - target_year
+        required: true
       responses:
         '200':
           description: 학생 명단 일괄 등록 완료
@@ -9975,20 +10218,18 @@ paths:
       tags:
       - Part D - Admin Ops & AI
       summary: 교원 명단 Excel 일괄 등록
-      description: 관리자가 교원 명단 Excel 파일을 업로드하여 교사 계정 및 직책(정담임/부담임/일반교사), 담당학급을 일괄 등록합니다.
       requestBody:
-        required: true
         content:
           multipart/form-data:
             schema:
-              type: object
               properties:
                 file:
                   type: string
                   format: binary
-                  description: 교원 명단 Excel 파일 (.xlsx)
+              type: object
               required:
               - file
+        required: true
       responses:
         '200':
           description: 교원 명단 일괄 등록 완료
