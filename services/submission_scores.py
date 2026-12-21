@@ -48,10 +48,12 @@ async def update_submission_score(conn, actor, submission_id, body, request):
             if actor.role == "admin":
                 grantor = None
                 if row["data_source"] == "TEACHER_DIRECT" and row["registered_by_uuid"]:
-                    await cur.execute("SELECT is_deleted FROM teachers WHERE uuid=%s FOR SHARE", (row["registered_by_uuid"],))
+                    await cur.execute("""SELECT COALESCE(t.is_deleted,FALSE) OR COALESCE(u.is_deleted,FALSE) AS is_deleted
+                FROM teachers t LEFT JOIN users u ON u.uuid=t.uuid WHERE t.uuid=%s FOR SHARE""", (row["registered_by_uuid"],))
                     grantor = await cur.fetchone()
                 elif row["data_source"] != "TEACHER_DIRECT" and row["reviewer_id"] is not None:
-                    await cur.execute("SELECT is_deleted FROM teachers WHERE teachers_id=%s FOR SHARE", (row["reviewer_id"],))
+                    await cur.execute("""SELECT COALESCE(t.is_deleted,FALSE) OR COALESCE(u.is_deleted,FALSE) AS is_deleted
+                FROM teachers t LEFT JOIN users u ON u.uuid=t.uuid WHERE t.teachers_id=%s FOR SHARE""", (row["reviewer_id"],))
                     grantor = await cur.fetchone()
                 if grantor is not None and not grantor["is_deleted"]:
                     raise AppException(ErrorCode.FORBIDDEN, "유효한 부여·승인 교사가 있는 건은 관리자에게 이관되지 않았습니다.")
