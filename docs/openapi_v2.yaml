@@ -861,6 +861,9 @@ components:
           - COUNT_MULTIPLY
           - SCORE_BRACKET
           - LEVEL_BASE
+          - BEST_WITH_BONUS
+          - SUM_CAP
+          - BEST_ONLY
         rates:
           type: array
           items:
