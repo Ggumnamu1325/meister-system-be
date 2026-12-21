@@ -141,7 +141,9 @@ class _BodyTooLargeError(Exception):
 
 def _resolve_body_limit(method: str, path: str) -> int:
     norm_path = path.rstrip("/") or "/"
-    if method.upper() == "POST" and norm_path in _UPLOAD_BODY_PATHS:
+    if method.upper() == "POST" and (
+        norm_path in _UPLOAD_BODY_PATHS or norm_path == "/api/v2/admin/promotions/assignments/upload"
+    ):
         return UPLOAD_MAX_BODY_BYTES
     return DEFAULT_MAX_BODY_BYTES
 
