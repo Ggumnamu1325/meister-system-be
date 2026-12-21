@@ -6811,8 +6811,6 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
-        '409':
-          description: 마감된 학년도는 변경 불가
         '429':
           description: 교사별 분당 20회 요청 제한
         '503':

@@ -42,6 +42,6 @@ async def create_temporary_item(conn, actor, body, ip_address):
         item_id = cur.lastrowid
         details["item_id"] = item_id
     return TemporaryItemView(
-        item_id=item_id, area_id=body.area_id, name=body.name, max_score=body.max_score,
+        item_id=item_id, area_id=body.area_id, name=body.name, max_score=float(body.max_score),
         is_temporary=True, is_consumed=False, created_by_teacher_id=actor.teachers_id,
     )

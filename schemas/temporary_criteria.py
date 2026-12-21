@@ -16,7 +16,7 @@ class TemporaryItemView(StrictBaseModel):
     item_id: int
     area_id: int
     name: str
-    max_score: Decimal
+    max_score: float
     is_temporary: bool
     is_consumed: bool
     created_by_teacher_id: int
