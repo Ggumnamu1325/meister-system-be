@@ -32,7 +32,8 @@ async def submissions(
         student_id = actor.student_id
         if student_id is None:
             raise AppException(ErrorCode.FORBIDDEN)
-    if student_id is not None:
+    # Teacher scope is evaluated for each submission's academic year, including direct grants.
+    if student_id is not None and actor.role != "teacher":
         await authorize_student_access(actor, student_id, conn, year=year, request=request)
     data, metadata = await list_submissions(conn, actor, student_id, year, area_id, status_code, page, size, request)
     return SrFormat.ok(data=data, metadata=metadata, message="증빙 목록을 조회했습니다.")
