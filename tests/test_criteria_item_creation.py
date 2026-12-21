@@ -86,3 +86,10 @@ async def test_only_admin_can_create(monkeypatch, redis_wrapper, role):
         response = await c.post("/api/v2/criteria/areas/2/items", json={"name": "평가", "target_grade": 2,
                                                                       "max_score": 50, "scoring_type": 1})
     assert response.status_code == 403
+
+
+@pytest.mark.parametrize("kind", ["BEST_WITH_BONUS", "SUM_CAP", "BEST_ONLY", "최대점제한형", "최상위인정형"])
+def test_create_accepts_existing_composite_types(kind):
+    body = CriteriaItemCreate(name="평가", target_grade=2, max_score=50, scoring_type=1,
+                              rule_config={"type": kind, "max_score": 45})
+    assert body.rule_config["type"] == kind

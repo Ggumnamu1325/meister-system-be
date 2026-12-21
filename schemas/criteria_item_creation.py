@@ -10,7 +10,9 @@ from services.calculator import SCORING_TYPE_NAMES, _resolve_rule_type
 def validate_rule_config(config, scoring_type):
     if len(json.dumps(config, ensure_ascii=False, allow_nan=False)) > 65536:
         raise ValueError("배점 규칙 JSON이 너무 큽니다.")
-    if _resolve_rule_type(config, scoring_type) != SCORING_TYPE_NAMES[scoring_type]:
+    rule_type = _resolve_rule_type(config, scoring_type)
+    composite_types = {"BEST_WITH_BONUS", "SUM_CAP", "BEST_ONLY"}
+    if rule_type != SCORING_TYPE_NAMES[scoring_type] and rule_type not in composite_types:
         raise ValueError("scoring_type과 rule_config.type이 일치하지 않습니다.")
 
     def number(value):
@@ -24,7 +26,7 @@ def validate_rule_config(config, scoring_type):
             raise ValueError("배점 수치가 허용 범위를 벗어났습니다.")
 
     for key in ("score", "fixed_score", "base_score", "unit_score", "unit_rate", "score_per_count",
-                "penalty_per_unit", "bonus", "max_score"):
+                "penalty_per_unit", "bonus", "max_score", "bonus_per_extra", "bonus_cap"):
         if config.get(key) is not None:
             number(config[key])
     for key in ("table", "brackets", "rubric"):
