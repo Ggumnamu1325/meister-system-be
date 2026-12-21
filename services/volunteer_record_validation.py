@@ -8,6 +8,7 @@ from asyncmy.cursors import DictCursor
 
 from core.authorization import Actor, require_roles
 from core.exceptions import AppException, ErrorCode
+from services.volunteer_criteria import read_limits
 from services.volunteer_validation import validate_plan_hours
 
 
@@ -17,7 +18,10 @@ def semester_for(day: date, school_year: int) -> int:
     return 1 if 3 <= day.month <= 8 else 2
 
 
-async def validate_record_budget(conn: Any, row: dict, *, exclude_id: int = 0) -> None:
+async def validate_record_budget(
+    conn: Any, row: dict, *, exclude_id: int = 0, pending_daily_hours: Decimal = Decimal(0)
+) -> None:
+    limits = await read_limits(conn, row.get("year_id"))
     validate_plan_hours(
         start_date=row["activity_date"],
         end_date=row["activity_date"],
@@ -26,6 +30,7 @@ async def validate_record_budget(conn: Any, row: dict, *, exclude_id: int = 0) -
         has_no_classes=row["has_no_classes"],
         special_reason=row.get("special_reason"),
         category=row["category"],
+        limits=limits,
     )
     async with conn.cursor(cursor=DictCursor) as cur:
         await cur.execute(
@@ -41,9 +46,14 @@ async def validate_record_budget(conn: Any, row: dict, *, exclude_id: int = 0) -
             row["activity_date"].weekday() >= 5
             or row["is_holiday"]
             or row["has_no_classes"]
-            or bool(row.get("special_reason"))
+            or bool((row.get("special_reason") or "").strip())
         )
-        if daily + row["applied_hours"] > (Decimal(8) if exceptional else Decimal(2)):
+        cap = (
+            limits["holiday_daily_cap_hours"]
+            if row["activity_date"].weekday() >= 5 or row["is_holiday"]
+            else (limits["weekday_max_special_cap_hours"] if exceptional else limits["weekday_daily_cap_hours"])
+        )
+        if daily + pending_daily_hours + row["applied_hours"] > cap:
             raise AppException(ErrorCode.VOLUNTEER_DAILY_LIMIT_EXCEEDED)
         if row["category"] == "ASSISTANT":
             await cur.execute(
@@ -55,7 +65,10 @@ async def validate_record_budget(conn: Any, row: dict, *, exclude_id: int = 0) -
                    AND status IN ('SUBMITTED', 'APPROVED')""",
                 (row["student_id"], row["year_id"], row["semester"], exclude_id),
             )
-            if Decimal(str((await cur.fetchone())["hours"])) + row["applied_hours"] > Decimal(20):
+            if (
+                Decimal(str((await cur.fetchone())["hours"])) + row["applied_hours"]
+                > limits["assistant_semester_cap_hours"]
+            ):
                 raise AppException(ErrorCode.VOLUNTEER_ASSISTANT_SEMESTER_LIMIT_EXCEEDED)
 
 
@@ -88,6 +101,7 @@ async def validate_reviewed_record_budget(
     verified_is_holiday: bool = False,
     verified_has_no_classes: bool = False,
     verified_special_reason: str | None = None,
+    pending_daily_hours: Decimal = Decimal(0),
 ) -> None:
     """VOL-13~17 연동점: 학생 플래그 대신 담당 교사가 확인한 사유로 인정 시간을 재검사.
 
@@ -104,4 +118,5 @@ async def validate_reviewed_record_budget(
         "has_no_classes": verified_has_no_classes,
         "special_reason": verified_special_reason,
     }
-    await validate_record_budget(conn, reviewed, exclude_id=int(row.get("volunteer_id") or 0))
+    exclude_id = int(row.get("volunteer_id") or 0)
+    await validate_record_budget(conn, reviewed, exclude_id=exclude_id, pending_daily_hours=pending_daily_hours)
