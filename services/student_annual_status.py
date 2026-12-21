@@ -94,7 +94,7 @@ async def load_annual_status(conn, student_id, year):
         "is_all_s": result["isAllS"], "can_print_evaluation": result["canPrintEvaluation"],
         "unmet_areas": [row["area"] for row in result["unmetAreas"]],
         "pending_count": result["pendingCount"], "merit_total": result["activeMerits"],
-        "demerit_total": -result["activeDemerits"], "net_point_total": result["pointTotal"],
+        "demerit_total": -result["activeDemerits"] if result["activeDemerits"] else 0.0, "net_point_total": result["pointTotal"],
         "volunteer_hours": round_decimal(hours, 2),
         "areas": [
             {"area_id": row["areaId"], "name": row["area"], "ratio": ratios[row["areaId"]],
