@@ -5824,4 +5824,4 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
 
 ### 배포·마이그레이션
 
-현재 DDL은 37테이블이며 신규 `volunteer_criteria`, `volunteer_import_entries`, `merit_rules.description`을 포함한다. 기존 DB는 최신 Part B `0002_years`에서 `alembic upgrade head`로 `0003_partc_criteria_imports`를 적용한다. 최신 databases_v2.sql로 신규 초기화했다면 `alembic stamp head`를 사용한다. 0003은 최신 DDL에 이미 존재하는 필드/테이블도 처리하며 실제 MySQL에서 upgrade/downgrade/upgrade를 검증한다. downgrade는 신규 설정/중복 이력을 삭제하므로 운영 롤백 전 별도 백업이 필요하다. core 변경은 모든 정상 XLSX가 `.tmp` 확장자 때문에 거부되던 공통 결함을 수정한 최소 스트림 전달 변경뿐이다.
+현재 DDL은 38테이블이며 신규 `volunteer_criteria`, `volunteer_import_entries`, `merit_rules.description`을 포함한다. 기존 DB는 원격 develop의 `0003_user_policy_consents`에서 `alembic upgrade head`로 `0003_partc_criteria_imports`를 적용한다. 최신 databases_v2.sql로 신규 초기화했다면 `alembic stamp head`를 사용한다. 0003은 최신 DDL에 이미 존재하는 필드/테이블도 처리하며 실제 MySQL에서 upgrade/downgrade/upgrade를 검증한다. downgrade는 신규 설정/중복 이력을 삭제하므로 운영 롤백 전 별도 백업이 필요하다. core 변경은 모든 정상 XLSX가 `.tmp` 확장자 때문에 거부되던 공통 결함을 수정한 최소 스트림 전달 변경뿐이다.

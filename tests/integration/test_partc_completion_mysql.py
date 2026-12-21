@@ -443,7 +443,7 @@ async def test_sql_alembic_upgrade_downgrade_and_fresh_ddl_compatibility(env):
         "DATABASE_NAME": cfg["db"],
     }
     python = str(Path(".venv/bin/python").absolute())
-    for args in [("stamp", "0002_years"), ("upgrade", "head"), ("downgrade", "0002_years"), ("upgrade", "head")]:
+    for args in [("stamp", "0003_user_policy_consents"), ("upgrade", "head"), ("downgrade", "0003_user_policy_consents"), ("upgrade", "head")]:
         result = await asyncio.to_thread(
             subprocess.run, [python, "-m", "alembic", *args], env=settings, capture_output=True, text=True
         )
