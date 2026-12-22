@@ -130,9 +130,17 @@ class SecurityHeadersMiddleware:
 
 DEFAULT_MAX_BODY_BYTES = 2 * 1024 * 1024
 UPLOAD_MAX_BODY_BYTES = 51 * 1024 * 1024
-_ACCOUNT_UPLOAD_PATHS = frozenset({"/api/v2/admin/users/batch/students", "/api/v2/admin/users/batch/teachers"})
+_ACCOUNT_UPLOAD_PATHS = frozenset(
+    {"/api/v2/admin/users/batch/students", "/api/v2/admin/users/batch/teachers", "/api/v2/submissions/excel"}
+)
 _UPLOAD_BODY_PATHS = _ACCOUNT_UPLOAD_PATHS | frozenset(
-    {"/api/v2/uploads", "/api/v2/volunteer/plans", "/api/v2/volunteer/records", "/api/v2/volunteer/records/upload-excel"}
+    {
+        "/api/v2/uploads",
+        "/api/v2/submissions",
+        "/api/v2/volunteer/plans",
+        "/api/v2/volunteer/records",
+        "/api/v2/volunteer/records/upload-excel",
+    }
 )
 
 

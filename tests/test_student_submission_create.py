@@ -8,6 +8,7 @@ from starlette.requests import Request
 
 from core.authorization import Actor
 from core.exceptions import AppException, ErrorCode
+from core.middleware import DEFAULT_MAX_BODY_BYTES, UPLOAD_MAX_BODY_BYTES, _resolve_body_limit
 from routers import student_submission_create as route
 
 
@@ -75,3 +76,15 @@ async def test_audit_failure_rolls_back_and_deletes_file(monkeypatch):
     conn.rollback.assert_awaited_once()
     conn.commit.assert_not_awaited()
     cleanup.assert_awaited_once()
+
+
+def test_submission_upload_body_limits():
+    assert _resolve_body_limit("POST", "/api/v2/submissions") == UPLOAD_MAX_BODY_BYTES
+    assert _resolve_body_limit("POST", "/api/v2/submissions/") == UPLOAD_MAX_BODY_BYTES
+    assert _resolve_body_limit("GET", "/api/v2/submissions") == DEFAULT_MAX_BODY_BYTES
+    assert _resolve_body_limit("POST", "/api/v2/submissions/batch") == DEFAULT_MAX_BODY_BYTES
+
+    assert _resolve_body_limit("POST", "/api/v2/submissions/excel") == DEFAULT_MAX_BODY_BYTES + 64 * 1024
+    assert _resolve_body_limit("POST", "/api/v2/submissions/excel/") == DEFAULT_MAX_BODY_BYTES + 64 * 1024
+    assert _resolve_body_limit("GET", "/api/v2/submissions/excel") == DEFAULT_MAX_BODY_BYTES
+    assert _resolve_body_limit("POST", "/api/v2/submissions/excel/extra") == DEFAULT_MAX_BODY_BYTES
