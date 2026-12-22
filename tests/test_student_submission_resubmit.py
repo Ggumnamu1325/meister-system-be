@@ -15,7 +15,7 @@ def database(student_id=12):
     cur.execute = AsyncMock()
     cur.rowcount = 1
     cur.fetchone = AsyncMock(side_effect=[
-        {"year_id": 1}, {"status": "ACTIVE"},
+        {"year_id": 1}, {"status": "ACTIVE", "year": 2026},
         {"student_id": student_id, "status_code": 5, "approval_stage": "REJECTED",
          "data_source": "STUDENT_SUBMISSION", "version": 1, "granted_score": 0,
          "activity_date": date(2026, 4, 1), "grade": 2},
@@ -102,3 +102,42 @@ async def test_uploaded_file_is_retained_after_commit(monkeypatch):
     assert update_args[3] == saved["original_filename"]
     conn.commit.assert_awaited_once()
     cleanup.assert_not_awaited()
+
+
+async def test_activity_date_change_checks_both_months_and_updates_fields():
+    conn, cur = database()
+    cur.fetchone.side_effect = [
+        {"year_id": 1}, {"status": "ACTIVE", "year": 2026},
+        {"student_id": 12, "status_code": 5, "approval_stage": "REJECTED",
+         "data_source": "STUDENT_SUBMISSION", "version": 1, "granted_score": 0,
+         "activity_date": date(2026, 3, 1), "grade": 3},
+        {"is_closed": False}, {"is_closed": False},
+    ]
+    actor = Actor(uuid="student", id="student", name="학생", role="student", role_code=0, student_id=12)
+    request = Request({"type": "http", "headers": [], "client": ("127.0.0.1", 1234)})
+    body = route.ResubmitRequest(version=1, detail=" 새 활동 ", activity_date=date(2026, 4, 1),
+                                 link_url="https://example.com/evidence")
+    await route.resubmit(body, request, 20, actor, conn, None)
+    assert cur.execute.await_args_list[3].args[1] == (1, 3)
+    assert cur.execute.await_args_list[4].args[1] == (1, 4)
+    update = cur.execute.await_args_list[5].args[1]
+    assert update[4:8] == ("새 활동", date(2026, 4, 1), 1, "https://example.com/evidence")
+
+
+async def test_new_activity_month_cannot_be_closed():
+    conn, cur = database()
+    cur.fetchone.side_effect = [
+        {"year_id": 1}, {"status": "ACTIVE", "year": 2026},
+        {"student_id": 12, "status_code": 5, "approval_stage": "REJECTED",
+         "data_source": "STUDENT_SUBMISSION", "version": 1, "granted_score": 0,
+         "activity_date": date(2026, 3, 1), "grade": 3},
+        {"is_closed": False}, {"is_closed": True},
+    ]
+    actor = Actor(uuid="student", id="student", name="학생", role="student", role_code=0, student_id=12)
+    request = Request({"type": "http", "headers": [], "client": ("127.0.0.1", 1234)})
+    with pytest.raises(AppException) as error:
+        await route.resubmit(route.ResubmitRequest(version=1, activity_date=date(2026, 4, 1)),
+                             request, 20, actor, conn, None)
+    assert error.value.error_code == ErrorCode.EVALUATION_PERIOD_CLOSED
+    conn.rollback.assert_awaited_once()
+    conn.commit.assert_not_awaited()

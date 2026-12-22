@@ -1,9 +1,9 @@
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from asyncmy.cursors import DictCursor
 from fastapi import APIRouter, Depends, Path, Request
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, HttpUrl, TypeAdapter, ValidationError, field_validator
 from starlette.datastructures import UploadFile
 
 from core.audit import record_audit_log
@@ -14,6 +14,7 @@ from core.exceptions import AppException, ErrorCode
 from core.optimistic_lock import assert_optimistic_lock
 from core.security import check_rate_limit, get_client_ip
 from schemas.common import KST, SrFormat
+from services.volunteer_record_validation import semester_for
 from services.volunteer_uploads import discard_plan_attachment, save_plan_attachment
 
 router = APIRouter(tags=["Part B - Submissions"])
@@ -22,8 +23,25 @@ router = APIRouter(tags=["Part B - Submissions"])
 class ResubmitRequest(BaseModel):
     version: int = Field(ge=1)
     content: str | None = Field(default=None, max_length=10000)
+    detail: str | None = Field(default=None, min_length=1, max_length=200)
+    activity_date: date | None = None
+    link_url: str | None = Field(default=None, max_length=500)
     file_path: str | None = Field(default=None, min_length=1, max_length=500)
     original_filename: str | None = Field(default=None, max_length=255)
+
+    @field_validator("detail")
+    @classmethod
+    def validate_detail(cls, value):
+        if value is not None and not value.strip():
+            raise ValueError("활동명을 입력하세요.")
+        return value.strip() if value else value
+
+    @field_validator("link_url")
+    @classmethod
+    def validate_url(cls, value):
+        if value:
+            TypeAdapter(HttpUrl).validate_python(value)
+        return value
 
 
 class ResubmitView(BaseModel):
@@ -75,7 +93,7 @@ async def _resubmit_transaction(body, request, submission_id, actor, conn, saved
             reference = await cur.fetchone()
             if not reference:
                 raise AppException(ErrorCode.SUBMISSION_NOT_FOUND)
-            await cur.execute("SELECT status FROM academic_years WHERE year_id=%s FOR SHARE", (reference["year_id"],))
+            await cur.execute("SELECT year,status FROM academic_years WHERE year_id=%s FOR SHARE", (reference["year_id"],))
             year = await cur.fetchone()
             if not year or year["status"] == "CLOSED":
                 raise AppException(ErrorCode.INACTIVE_YEAR)
@@ -101,23 +119,33 @@ async def _resubmit_transaction(body, request, submission_id, actor, conn, saved
                 raise AppException(ErrorCode.CONFLICT, "반려 또는 보완 요청된 학생 제출물만 재제출할 수 있습니다.")
             if row["grade"] is None or (row["grade"] == 3 and row["activity_date"] is None):
                 raise AppException(ErrorCode.CONFLICT, "활동 학년과 평가월을 확인하세요.")
-            if row["grade"] == 3 and 3 <= row["activity_date"].month <= 7:
-                await cur.execute(
-                    "SELECT is_closed FROM monthly_evaluation_closures WHERE year_id=%s AND grade=3 AND eval_month=%s FOR SHARE",
-                    (reference["year_id"], row["activity_date"].month),
-                )
-                closure = await cur.fetchone()
-                if closure and closure["is_closed"]:
-                    raise AppException(ErrorCode.EVALUATION_PERIOD_CLOSED)
+            changed_date = body.activity_date
+            if changed_date and changed_date > datetime.now(KST).date():
+                raise AppException(ErrorCode.VALIDATION_ERROR, "미래 활동일은 지정할 수 없습니다.")
+            semester = semester_for(changed_date, year["year"]) if changed_date else None
+            dates = {day for day in (row["activity_date"], changed_date) if day is not None}
+            if row["grade"] == 3:
+                for day in sorted(dates):
+                    if 3 <= day.month <= 7:
+                        await cur.execute(
+                            "SELECT is_closed FROM monthly_evaluation_closures WHERE year_id=%s AND grade=3 AND eval_month=%s FOR SHARE",
+                            (reference["year_id"], day.month),
+                        )
+                        closure = await cur.fetchone()
+                        if closure and closure["is_closed"]:
+                            raise AppException(ErrorCode.EVALUATION_PERIOD_CLOSED)
             await cur.execute(
                 """UPDATE submissions SET description=COALESCE(%s,description),file_path=COALESCE(%s,file_path),
                 original_filename=CASE WHEN %s IS NULL THEN original_filename ELSE %s END,
+                detail=COALESCE(%s,detail),activity_date=COALESCE(%s,activity_date),
+                activity_semester=COALESCE(%s,activity_semester),link_url=COALESCE(%s,link_url),
                 status_code=1,approval_stage='SUBMITTED',granted_score=0,version=version+1
                 WHERE submission_id=%s AND version=%s AND status_code IN (4,5)
                 AND approval_stage='REJECTED' AND COALESCE(is_deleted,FALSE)=FALSE""",
                 (body.content, saved["file_path"] if saved else body.file_path,
                  saved["file_path"] if saved else body.file_path,
-                 saved["original_filename"] if saved else body.original_filename, submission_id, body.version),
+                 saved["original_filename"] if saved else body.original_filename,
+                 body.detail, changed_date, semester, body.link_url, submission_id, body.version),
             )
             await assert_optimistic_lock(conn, "submissions", "submission_id", submission_id, body.version, cur.rowcount)
             await cur.execute(
@@ -140,7 +168,29 @@ async def _resubmit_transaction(body, request, submission_id, actor, conn, saved
                                          updated_at=datetime.now(KST)), message="증빙이 성공적으로 보완 재제출되었습니다.")
 
 
-@router.post("/submissions/{submission_id}/resubmit", response_model=SrFormat[ResubmitView])
+@router.post(
+    "/submissions/{submission_id}/resubmit",
+    response_model=SrFormat[ResubmitView],
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/json": {"schema": ResubmitRequest.model_json_schema()},
+                "multipart/form-data": {"schema": {
+                    "type": "object", "required": ["version"],
+                    "properties": {
+                        "version": {"type": "integer", "minimum": 1},
+                        "detail": {"type": "string", "maxLength": 200},
+                        "activity_date": {"type": "string", "format": "date"},
+                        "description": {"type": "string", "maxLength": 10000},
+                        "link_url": {"type": "string", "maxLength": 500},
+                        "file": {"type": "string", "format": "binary"},
+                    },
+                }},
+            },
+        },
+    },
+)
 async def resubmit_endpoint(
     request: Request,
     submission_id: int = Path(ge=1, le=2147483647),
@@ -155,14 +205,15 @@ async def resubmit_endpoint(
             body = ResubmitRequest.model_validate(await request.json())
         elif content_type == "multipart/form-data":
             form = await request.form()
-            if any(form.get(field) is not None for field in ("detail", "activity_date", "link_url")):
-                raise ValueError("현재 지원하지 않는 수정 필드입니다.")
             file = form.get("file")
             if file is not None and not isinstance(file, UploadFile):
                 raise ValueError("파일 형식이 올바르지 않습니다.")
             body = ResubmitRequest.model_validate({
                 "version": form.get("version"),
                 "content": form.get("description") or form.get("content"),
+                "detail": form.get("detail"),
+                "activity_date": form.get("activity_date"),
+                "link_url": form.get("link_url"),
             })
         else:
             raise ValueError("지원하지 않는 요청 형식입니다.")
