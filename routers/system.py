@@ -22,7 +22,7 @@ try:
 except (ImportError, ModuleNotFoundError):  # pragma: no cover
     DictCursor = None  # type: ignore
 
-from core.audit import AuditAction, record_audit_log
+from core.audit import AuditAction, record_audit_log, verify_audit_log_integrity
 from core.authorization import Actor, get_current_user, require_roles
 from core.circuit_breaker import StrictRedisWrapper
 from core.database import get_db, get_redis, restore_autocommit_or_close, rollback_or_close
@@ -196,6 +196,7 @@ def _normalize_audit_row(row: dict[str, Any]) -> dict[str, Any]:
             normalized["details"] = json.loads(raw_details)
         except ValueError:
             pass
+    normalized["integrity_verified"] = verify_audit_log_integrity(normalized)
     created_at = normalized.get("created_at")
     if isinstance(created_at, datetime):
         aware = created_at.replace(tzinfo=UTC) if created_at.tzinfo is None else created_at

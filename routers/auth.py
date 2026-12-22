@@ -54,6 +54,7 @@ from core.security import (
     revoke_single_refresh_token,
     sha256_hex,
     store_refresh_token,
+    touch_session_activity,
     verify_and_track_otp_attempt,
     verify_dummy_password,
     verify_password,
@@ -79,6 +80,35 @@ _optional_bearer = HTTPBearer(auto_error=False)
 
 def _cursor_kwargs() -> dict[str, Any]:
     return {"cursor": DictCursor} if DictCursor is not None else {}
+
+
+async def _handle_password_verify_failure(
+    conn: Any,
+    redis: StrictRedisWrapper,
+    actor: Actor,
+    *,
+    action_type: AuditAction,
+    client_ip: str,
+) -> None:
+    """인증된 사용자의 현재 비밀번호 확인 실패 누적 시 5회 도달하면 전 세션을 무효화합니다."""
+    fail_count = await increment_counter_with_ttl(redis, f"pw_verify_fail:{actor.uuid}", 900)
+    await record_audit_log(
+        conn,
+        actor=actor,
+        action_type=action_type,
+        target_type="users",
+        target_id=actor.uuid,
+        target_name=actor.name,
+        ip_address=client_ip,
+        details={"fail_count": fail_count},
+    )
+    if fail_count >= 5:
+        await revoke_all_user_tokens(redis, actor.uuid, current_jti=actor.jti)
+        raise AppException(
+            ErrorCode.RATE_LIMIT_EXCEEDED,
+            "비밀번호 확인 실패 횟수를 초과하여 보안상 세션이 만료되었습니다. 다시 로그인해주세요.",
+        )
+    raise AppException(ErrorCode.UNAUTHORIZED, "현재 비밀번호가 일치하지 않습니다.")
 
 
 async def _load_login_profile(conn: Any, user_row: dict[str, Any]) -> dict[str, Any]:
@@ -219,6 +249,15 @@ async def login(
         ghost_fail_key = f"login_fail:unknown:{ident_hash}"
         if await redis.get(ghost_lockout_key):
             await verify_dummy_password(req.password)
+            await record_audit_log(
+                conn,
+                actor={"uuid": None, "id": None, "role": "anonymous"},
+                action_type=AuditAction.LOGIN_FAILED,
+                target_type="users",
+                target_id=f"unknown:{ident_hash[:16]}",
+                ip_address=client_ip,
+                details={"locked": True},
+            )
             raise AppException(
                 ErrorCode.RATE_LIMIT_EXCEEDED,
                 "로그인 실패 횟수를 초과하여 계정이 일시 잠금되었습니다. 15분 후 다시 시도해주세요.",
@@ -227,6 +266,16 @@ async def login(
         ghost_fail_count = await increment_counter_with_ttl(redis, ghost_fail_key, 900)
         if ghost_fail_count >= 5:
             await redis.setex(ghost_lockout_key, 900, "1")
+        await record_audit_log(
+            conn,
+            actor={"uuid": None, "id": None, "role": "anonymous"},
+            action_type=AuditAction.LOGIN_FAILED,
+            target_type="users",
+            target_id=f"unknown:{ident_hash[:16]}",
+            ip_address=client_ip,
+            details={"fail_count": ghost_fail_count},
+        )
+        if ghost_fail_count >= 5:
             raise AppException(
                 ErrorCode.RATE_LIMIT_EXCEEDED,
                 "로그인 실패 횟수를 초과하여 계정이 일시 잠금되었습니다. 15분 후 다시 시도해주세요.",
@@ -278,6 +327,7 @@ async def login(
     )
     refresh_token = create_refresh_token(u_row["uuid"], jti=refresh_jti)
     await store_refresh_token(redis, u_row["uuid"], refresh_jti)
+    await touch_session_activity(redis, access_jti, cfg.ACCESS_TOKEN_EXPIRE_MINUTES * 60)
 
     async with conn.cursor(**_cursor_kwargs()) as cur:
         await cur.execute(
@@ -359,10 +409,12 @@ async def refresh_session(
                 raise AppException(ErrorCode.UNAUTHORIZED, "유효하지 않거나 삭제된 교사 계정입니다.")
 
     cfg = get_settings()
-    new_access_token = create_access_token(user_uuid, login_id=u_row["id"], role=role_str)
+    new_access_jti = str(uuid.uuid4())
+    new_access_token = create_access_token(user_uuid, login_id=u_row["id"], role=role_str, jti=new_access_jti)
     new_refresh_jti = str(uuid.uuid4())
     new_refresh_token = create_refresh_token(user_uuid, jti=new_refresh_jti)
     await store_refresh_token(redis, user_uuid, new_refresh_jti)
+    await touch_session_activity(redis, new_access_jti, cfg.ACCESS_TOKEN_EXPIRE_MINUTES * 60)
 
     await record_audit_log(
         conn,
@@ -633,7 +685,7 @@ async def forgot_password(
     if token_email != email:
         raise AppException(ErrorCode.UNAUTHORIZED, "재설정 토큰과 이메일 정보가 일치하지 않습니다.")
 
-    ensure_password_complexity(req.new_password)
+    ensure_password_complexity(req.new_password, email=email)
 
     consumed = await consume_one_time_key(
         redis,
@@ -704,7 +756,7 @@ async def register_with_invitation(
     client_ip = get_client_ip(request)
     await check_rate_limit(redis, f"rate_limit:register:{client_ip}", limit=10, window_seconds=60)
 
-    ensure_password_complexity(req.password)
+    ensure_password_complexity(req.password, username=req.id, email=req.email)
     email = req.email.strip().lower()
     if not validate_email_format(email):
         raise AppException(ErrorCode.VALIDATION_ERROR, "올바른 이메일 형식이 아닙니다.")
@@ -921,7 +973,7 @@ async def force_change_password(
     client_ip = get_client_ip(request)
     await check_rate_limit(redis, f"rate_limit:force_change_pw:{actor.uuid}", limit=5, window_seconds=60)
 
-    ensure_password_complexity(req.new_password)
+    ensure_password_complexity(req.new_password, username=actor.id, email=actor.email)
     if req.current_password == req.new_password:
         raise AppException(ErrorCode.VALIDATION_ERROR, "새 비밀번호는 현재 비밀번호와 달라야 합니다.")
 
@@ -935,16 +987,14 @@ async def force_change_password(
         raise AppException(ErrorCode.USER_NOT_FOUND)
 
     if not await verify_password(req.current_password, u_row.get("password")):
-        await record_audit_log(
+        await _handle_password_verify_failure(
             conn,
-            actor=actor,
+            redis,
+            actor,
             action_type=AuditAction.FORCE_CHANGE_PASSWORD_FAILED,
-            target_type="users",
-            target_id=actor.uuid,
-            target_name=actor.name,
-            ip_address=client_ip,
+            client_ip=client_ip,
         )
-        raise AppException(ErrorCode.UNAUTHORIZED, "현재 비밀번호가 일치하지 않습니다.")
+    await redis.delete(f"pw_verify_fail:{actor.uuid}")
 
     new_hash = await hash_password(req.new_password)
     new_access_jti = str(uuid.uuid4())
@@ -980,6 +1030,7 @@ async def force_change_password(
         new_access = create_access_token(actor.uuid, login_id=actor.id, role=actor.role, jti=new_access_jti)
         new_refresh = create_refresh_token(actor.uuid, jti=new_refresh_jti)
         await store_refresh_token(redis, actor.uuid, new_refresh_jti)
+        await touch_session_activity(redis, new_access_jti, get_settings().ACCESS_TOKEN_EXPIRE_MINUTES * 60)
         await conn.commit()
     except BaseException:
         await rollback_or_close(conn)
@@ -1020,16 +1071,14 @@ async def change_email(
         )
         u_row = await cur.fetchone()
     if not u_row or not await verify_password(req.password, u_row.get("password")):
-        await record_audit_log(
+        await _handle_password_verify_failure(
             conn,
-            actor=actor,
+            redis,
+            actor,
             action_type=AuditAction.EMAIL_CHANGE_FAILED,
-            target_type="users",
-            target_id=actor.uuid,
-            target_name=actor.name,
-            ip_address=client_ip,
+            client_ip=client_ip,
         )
-        raise AppException(ErrorCode.UNAUTHORIZED, "현재 비밀번호가 일치하지 않습니다.")
+    await redis.delete(f"pw_verify_fail:{actor.uuid}")
 
     payload = decode_token(req.email_change_token, TokenPurpose.EMAIL_CHANGE)
     # SEC-06: 토큰 소유자(sub)가 현재 로그인 사용자(actor.uuid)와 일치하는지 강제 검증
@@ -1117,7 +1166,7 @@ async def change_password(
     client_ip = get_client_ip(request)
     await check_rate_limit(redis, f"rate_limit:change_pw:{actor.uuid}", limit=5, window_seconds=60)
 
-    ensure_password_complexity(req.new_password)
+    ensure_password_complexity(req.new_password, username=actor.id, email=actor.email)
     if req.current_password == req.new_password:
         raise AppException(ErrorCode.VALIDATION_ERROR, "새 비밀번호는 현재 비밀번호와 달라야 합니다.")
 
@@ -1128,16 +1177,14 @@ async def change_password(
         )
         u_row = await cur.fetchone()
     if not u_row or not await verify_password(req.current_password, u_row.get("password")):
-        await record_audit_log(
+        await _handle_password_verify_failure(
             conn,
-            actor=actor,
+            redis,
+            actor,
             action_type=AuditAction.PASSWORD_CHANGE_FAILED,
-            target_type="users",
-            target_id=actor.uuid,
-            target_name=actor.name,
-            ip_address=client_ip,
+            client_ip=client_ip,
         )
-        raise AppException(ErrorCode.UNAUTHORIZED, "현재 비밀번호가 일치하지 않습니다.")
+    await redis.delete(f"pw_verify_fail:{actor.uuid}")
 
     new_hash = await hash_password(req.new_password)
     await redis.ping()

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import math
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -21,9 +22,17 @@ from pydantic import BaseModel, Field
 
 from core.audit import AuditAction, write_audit_log
 from core.circuit_breaker import StrictRedisWrapper
+from core.config import get_settings
 from core.database import get_db, get_redis
 from core.exceptions import AppException, ErrorCode
-from core.security import TokenPurpose, decode_token, get_client_ip
+from core.security import (
+    TokenPurpose,
+    blacklist_token,
+    decode_token,
+    get_client_ip,
+    is_ip_in_allowlist,
+    touch_session_activity,
+)
 
 try:
     from asyncmy.cursors import DictCursor
@@ -278,10 +287,11 @@ async def authenticate_bearer_token(
     exp = int(float(payload["exp"]))
 
     # Fail-Closed Redis 단일 MGET 왕복 확인 (장애 시 StrictRedisWrapper가 RedisUnavailableError(503) 즉시 raise)
-    blacklisted, revoked_raw, exempt_raw = await redis.mget(
+    blacklisted, revoked_raw, exempt_raw, last_active_raw = await redis.mget(
         f"blacklist:{jti}",
         f"user_token_revoked_at:{user_uuid}",
         f"token_exempt:{jti}",
+        f"session_last_active:{jti}",
     )
     if blacklisted:
         raise AppException(ErrorCode.UNAUTHORIZED, "로그아웃되었거나 폐기된 토큰입니다.")
@@ -311,7 +321,52 @@ async def authenticate_bearer_token(
             if not exempt_valid:
                 raise AppException(ErrorCode.TOKEN_REVOKED)
 
+    cfg = get_settings()
+    now_ts = time.time()
+    remaining_ttl = max(1, int(exp - now_ts))
+    if cfg.SESSION_IDLE_TIMEOUT_MINUTES > 0:
+        if last_active_raw is not None:
+            last_str = (
+                last_active_raw.decode("utf-8") if isinstance(last_active_raw, bytes) else str(last_active_raw)
+            ).strip()
+            try:
+                last_active = float(last_str)
+            except ValueError as exc:
+                raise AppException(ErrorCode.UNAUTHORIZED, "유효하지 않은 세션 상태입니다. 다시 로그인해주세요.") from exc
+            if not math.isfinite(last_active):
+                raise AppException(ErrorCode.UNAUTHORIZED, "유효하지 않은 세션 상태입니다. 다시 로그인해주세요.")
+        else:
+            last_active = iat
+
+        if now_ts - last_active > cfg.SESSION_IDLE_TIMEOUT_MINUTES * 60:
+            await blacklist_token(redis, jti, remaining_ttl)
+            raise AppException(
+                ErrorCode.UNAUTHORIZED,
+                "일정 시간 동안 활동이 없어 자동으로 접속이 차단되었습니다. 다시 로그인해주세요.",
+            )
+        await touch_session_activity(redis, jti, remaining_ttl)
+
     actor = await _load_actor_from_db(conn, user_uuid, jti=jti, iat=iat, exp=exp, token=token)
+
+    if actor.role == "admin" and cfg.ADMIN_ALLOWED_IPS and request is not None:
+        client_ip = get_client_ip(request)
+        if not is_ip_in_allowlist(client_ip, cfg.ADMIN_ALLOWED_IPS):
+            await write_audit_log(
+                conn,
+                actor_uuid=actor.uuid,
+                actor_id=actor.id,
+                actor_name=actor.name,
+                actor_role=actor.role,
+                action_type=AuditAction.ADMIN_IP_DENIED.value,
+                target_type="admin_access",
+                target_id=request.url.path,
+                ip_address=client_ip,
+                details={"path": request.url.path, "method": request.method},
+            )
+            raise AppException(
+                ErrorCode.FORBIDDEN,
+                "허용되지 않은 IP 주소에서는 관리자 기능에 접근할 수 없습니다.",
+            )
 
     if actor.must_change_password and not allow_must_change and not _is_must_change_allowed_request(request):
         raise AppException(ErrorCode.MUST_CHANGE_PASSWORD)
