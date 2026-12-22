@@ -11,11 +11,12 @@ from openpyxl import Workbook, load_workbook
 from pydantic import TypeAdapter, ValidationError
 
 from core.exceptions import AppException, ErrorCode
+from core.middleware import DEFAULT_MAX_BODY_BYTES, _resolve_body_limit
 from main import app
 from schemas.accounts import Invitation
 from schemas.tasks import Task
 from services import advice_provider, neis, school_exports, streams, tasks
-from services.account_imports import parse_accounts
+from services.account_imports import MAX_BYTES, parse_accounts
 
 
 def test_partd_contract_routes_registered_once():
@@ -46,6 +47,19 @@ def book(*rows):
 def test_untrusted_workbook(value):
     with pytest.raises(AppException):
         parse_accounts(book(["아이디", "이름", "이메일"], ["abc", value, "student@example.org"]), False)
+
+
+@pytest.mark.security
+@pytest.mark.parametrize("kind", ["students", "teachers"])
+def test_account_upload_limits(kind):
+    path = "/api/v2/admin/users/batch/" + kind
+    assert MAX_BYTES < _resolve_body_limit("POST", path) <= MAX_BYTES + 65536
+    assert _resolve_body_limit("POST", path + "/") == _resolve_body_limit("POST", path)
+    assert _resolve_body_limit("PUT", path) == DEFAULT_MAX_BODY_BYTES
+    assert _resolve_body_limit("POST", path + "/extra") == DEFAULT_MAX_BODY_BYTES
+    with pytest.raises(AppException) as exc:
+        parse_accounts(bytes(MAX_BYTES + 1), kind == "students")
+    assert exc.value.status_code == 413 and exc.value.error_code == ErrorCode.FILE_TOO_LARGE
 
 
 def test_student_identifiers_and_duplicate_seats():
@@ -161,8 +175,16 @@ async def test_neis_missing_configuration(monkeypatch, tmp_path):
     with pytest.raises(AppException) as err:
         await neis.school_info()
     assert err.value.error_code == ErrorCode.SERVICE_UNAVAILABLE
-    with pytest.raises(AppException):
+    with pytest.raises(AppException) as missing:
         neis.roster(2026)
+    assert missing.value.status_code == 503
+    data = book(["아이디", "이름", "이메일"])
+    (tmp_path / "2026.xlsx").write_bytes(data)
+    assert neis.roster(2026) == data
+    (tmp_path / "2025.xlsx").symlink_to(tmp_path / "2026.xlsx")
+    with pytest.raises(AppException) as linked:
+        neis.roster(2025)
+    assert linked.value.status_code == 503
 
 
 @pytest.mark.security

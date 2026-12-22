@@ -5,11 +5,12 @@ from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
+from zipfile import ZipFile
 
 import httpx
 import pytest
 from asyncmy.cursors import DictCursor
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 
 from core.config import get_settings
 from core.database import close_pools
@@ -30,8 +31,25 @@ def excel(*rows):
     return buf.getvalue()
 
 
+def full_size_book(data):
+    # Add an uncompressed ZIP entry and comment without changing the worksheet.
+    stream = BytesIO(data)
+    with ZipFile(stream, "a") as archive:
+        archive.writestr("xl/media/pad.bin", bytes(account_imports.MAX_BYTES - len(data) - 1024))
+    with ZipFile(stream, "a") as archive:
+        archive.comment = b"x" * (account_imports.MAX_BYTES - len(stream.getvalue()))
+    assert len(stream.getvalue()) == account_imports.MAX_BYTES
+    return stream.getvalue()
+
+
+async def record_rows(client, ticket):
+    response = await client.get(ticket["download_url"])
+    assert response.status_code == 200
+    return list(load_workbook(BytesIO(response.content)).active.values)[1:]
+
+
 @pytest.mark.integration
-async def test_admin_workflows(mysql_conn, monkeypatch):
+async def test_admin_workflows(mysql_conn, monkeypatch, tmp_path):
     cfg = get_settings()
     if not cfg.DATABASE_NAME.startswith("partd_test_") or cfg.AI_PROVIDER != "none":
         pytest.skip("Requires empty partd_test_* schema and disabled external AI")
@@ -57,7 +75,7 @@ async def test_admin_workflows(mysql_conn, monkeypatch):
         year = cur.lastrowid
         await seed(cur, year)
         await cur.execute("""INSERT INTO students(student_uid,admission_year,name,email,enrollment_status,graduated_at,retention_until)
-            VALUES ('old',2022,'졸업','old@example.org','GRADUATED',CURDATE(),CURDATE()+INTERVAL 1 YEAR),
+            VALUES ('old',2022,'졸업','old@example.org','GRADUATED',CURDATE(),CURDATE()),
             ('expired',2020,'만료','expired@example.org','GRADUATED',CURDATE()-INTERVAL 3 YEAR,CURDATE()-INTERVAL 1 YEAR)""")
         await mysql_conn.commit()
     try:
@@ -72,7 +90,11 @@ async def test_admin_workflows(mysql_conn, monkeypatch):
                     return response.text
                 return response.json()["data"]
 
-            assert len(await call("GET", "/admin/graduates")) == 1
+            current, expired_record = await call("GET", "/admin/graduates")
+            assert current["name"] == "졸업" and current["is_retention_expired"] is False
+            assert expired_record["is_retention_expired"] is True and expired_record["name"] == "***"
+            assert expired_record["final_score"] is None and expired_record["cert_status"] is None
+            assert not await call("GET", "/admin/graduates?search=만료")
             await call("PATCH", "/admin/users/" + purged + "/restore", expected=404)
             assert (await call("GET", "/admin/users?is_deleted=true"))["total"] == 0
             invites = await call("POST", "/admin/users/invitations", expected=201, json={"role": "student", "count": 2})
@@ -85,18 +107,33 @@ async def test_admin_workflows(mysql_conn, monkeypatch):
                 ["s02", "학생", "b@example.org", "A002", 1, 2, 1],
             )
             teacher = excel(columns, ["t01", "교사", "t@example.org"])
-            await call("POST", "/admin/users/batch/teachers", files={"file": ("t.xlsx", teacher)})
+            await call("POST", "/admin/users/batch/teachers", files={"file": ("t.xlsx", full_size_book(teacher))})
             result = await call(
-                "POST", "/admin/users/batch/students", files={"file": ("s.xlsx", data)}, data={"target_year": "2026"}
+                "POST",
+                "/admin/users/batch/students",
+                files={"file": ("s.xlsx", full_size_book(data))},
+                data={"target_year": "2026"},
             )
             assert result["created_count"] == 2
+            await call(
+                "POST",
+                "/admin/users/batch/students",
+                expected=413,
+                files={"file": ("s.xlsx", full_size_book(data) + b"x")},
+                data={"target_year": "2026"},
+            )
             assert (await call("GET", "/admin/users?search=학생"))["total"] == 2
             assert (await call("GET", "/admin/users?size=0", expected=400)) is None
             bad = excel(columns, ["t02", "추가", "new@example.org"], ["t01", "교사", "t@example.org"])
             await call("POST", "/admin/users/batch/teachers", expected=409, files={"file": ("rollback.xlsx", bad)})
             assert (await call("GET", "/admin/users?search=new@example.org"))["total"] == 0
             sync = {"year": 2026, "grade": 1, "class_no": 1, "roster_base64": base64.b64encode(data).decode()}
+            monkeypatch.setattr(neis, "INBOX", tmp_path)
+            mounted = {"year": 2026, "grade": 1, "class_no": 1}
+            await call("POST", "/admin/neis/sync-students", expected=503, json=mounted)
             assert (await call("POST", "/admin/neis/sync-students", json=sync))["updated_students"] == 1
+            (tmp_path / "2026.xlsx").write_bytes(data)
+            assert (await call("POST", "/admin/neis/sync-students", json=mounted))["updated_students"] == 1
             async with mysql_conn.cursor(cursor=DictCursor) as cur:
                 await cur.execute("SELECT id,uuid FROM users")
                 ids = {r["id"]: r["uuid"] for r in await cur.fetchall()}
@@ -136,9 +173,31 @@ async def test_admin_workflows(mysql_conn, monkeypatch):
                 assert [s["student_id"] for s in class_one] == [sid]
                 await cur.execute("UPDATE evaluation_items SET is_active=FALSE WHERE item_id=%s", (item,))
                 inactive = await cohort(mysql_conn, cur, {"year_id": year, "year": 2026}, 1, 1)
-                assert inactive[0]["total_score"] == 0
-                assert (await load_annual_status(mysql_conn, sid, 2026))["total_score"] == 0
-                await mysql_conn.rollback()
+                assert inactive[0]["total_score"] == class_one[0]["total_score"] > 0
+                assert (await load_annual_status(mysql_conn, sid, 2026))["total_score"] == class_one[0]["total_score"]
+                await mysql_conn.commit()
+                historical = await call("POST", "/admin/recalculate", json={"year": 2026, "fix_anomalies": True})
+                assert historical["fixed_anomalies_count"] == 0
+                await cur.execute("UPDATE evaluation_items SET max_score=NULL WHERE item_id=%s", (item,))
+                await cur.execute(
+                    """UPDATE submissions SET activity_grade=NULL,detail='기능사 취득',teacher_comment='승인 의견'
+                    WHERE submission_id=%s""",
+                    (sub,),
+                )
+                await cur.execute(
+                    """INSERT INTO scoring_rules(item_id,rule_type,condition_value,target_grade,score)
+                    VALUES(%s,'KEYWORD','기능사',1,15)""",
+                    (item,),
+                )
+                await mysql_conn.commit()
+                draft = await call("POST", "/ai/teacher/review-draft", t, json={"submission_id": sub})
+                assert draft["recommended_status"] == "APPROVED" and draft["recommended_score"] == 15
+                assert "최대 270" in draft["guideline_summary"]
+                exported = await record_rows(client, await call("GET", "/admin/neis/export-record?year=2026", t))
+                assert len(exported) == 1 and exported[0][-1] == "승인 의견"
+                assert "전문기술역량 30" in exported[0][6]
+                await cur.execute("UPDATE evaluation_items SET is_active=TRUE,max_score=20 WHERE item_id=%s", (item,))
+                await mysql_conn.commit()
             class_data = {"AY": "2026", "SD_SCHUL_CODE": "test", "GRADE": "1", "CLASS_NM": "1"}
             school = {
                 "SCHUL_NM": neis.SCHOOL,
@@ -178,7 +237,8 @@ async def test_admin_workflows(mysql_conn, monkeypatch):
             payload = {"grade": 1, "class_no": 1, "message": "봉사시간"}
             assert len((await call("POST", "/ai/teacher/chat", t, json=payload))["at_risk_students"]) == 1
             await call("POST", "/ai/teacher/chat", t, 403, json={**payload, "class_no": 2})
-            await call("POST", "/ai/admin/summary-report", json={"year": 2026})
+            report = await call("POST", "/ai/admin/summary-report", json={"year": 2026})
+            assert report["status"] == "COMPLETED" and report["fallback_used"]
             flags = await call("POST", "/ai/admin/audit-anomalies", json={"year": 2026})
             assert flags["anomaly_count"] == 2
             async with mysql_conn.cursor(cursor=DictCursor) as cur:
@@ -238,6 +298,32 @@ async def test_admin_workflows(mysql_conn, monkeypatch):
                 await mysql_conn.commit()
                 assert not await streams.notifications(teacher_actor, None)
                 await call("GET", "/admin/neis/export-record?year=2026", t, 403)
+                # No current homeroom. Only the historical assignment may authorize these rows.
+                await cur.execute("INSERT INTO academic_years(year,status) VALUES(2025,'GRACE_PERIOD')")
+                previous = cur.lastrowid
+                await seed(cur, previous)
+                await cur.execute(
+                    """INSERT INTO student_academic_records(student_id,year_id,grade,class,number)
+                    SELECT student_id,%s,2,class,number FROM student_academic_records WHERE year_id=%s""",
+                    (previous, year),
+                )
+                await cur.execute(
+                    """INSERT INTO teacher_yearly_assignments(teacher_id,year_id,position,grade,class)
+                    SELECT teachers_id,%s,'부담임',2,2 FROM teachers WHERE uuid=%s""",
+                    (previous, t),
+                )
+                await mysql_conn.commit()
+                path = "/admin/neis/export-record?year=2025"
+                await call("GET", path + "&grade=1", t, 403)
+                for status in ("GRACE_PERIOD", "CLOSED"):
+                    await cur.execute("UPDATE academic_years SET status=%s WHERE year_id=%s", (status, previous))
+                    await mysql_conn.commit()
+                    rows = await record_rows(client, await call("GET", path, t))
+                    assert [row[:3] for row in rows] == [(2025, 2, 2)]
+                await cur.execute("UPDATE teacher_yearly_assignments SET is_active=FALSE WHERE year_id=%s", (previous,))
+                await mysql_conn.commit()
+                await call("GET", path, t, 403)
+                assert len(await record_rows(client, await call("GET", path))) == 2
             monkeypatch.setattr(streams, "alive", AsyncMock(side_effect=[True, False]))
             events = await call("GET", "/notifications/stream", user)
             assert "hello" in events and "secret" not in events

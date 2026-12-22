@@ -279,6 +279,7 @@ components:
           minimum: 1.0
           nullable: true
         roster_base64:
+          description: 학교 제공 XLSX의 Base64 문자열. 생략하면 해당 학년도 서버 명렬을 사용하며 원본이 없으면 503을 반환합니다.
           type: string
           maxLength: 2000000
           minLength: 4
@@ -2333,33 +2334,26 @@ components:
         year:
           type: integer
           example: 2026
+        grade:
+          type: integer
+          nullable: true
+          example: 2
         status:
           type: string
-          example: SUCCESS
+          enum: [COMPLETED]
         report_markdown:
           type: string
-          example: '# 2026학년도 마이스터 역량인증제 종합 분석 보고서
-
-
-            ...'
-        kpi:
-          type: object
-        area_stats:
-          type: array
-          items:
-            type: object
-        recommendations:
-          type: array
-          items:
-            type: string
         analysis_source:
           type: string
-          example: LLM
+        fallback_used:
+          type: boolean
       required:
       - year
+      - grade
       - status
       - report_markdown
       - analysis_source
+      - fallback_used
     AiAnomalyAuditResponse:
       type: object
       properties:
@@ -9071,7 +9065,13 @@ paths:
           description: AI 총괄 리포트 생성 성공
           content:
             application/json:
-              schema: *id010
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/SrFormatSuccess'
+                - type: object
+                  properties:
+                    data:
+                      $ref: '#/components/schemas/AiSummaryReportResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -10211,6 +10211,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '413':
+          description: 명단 파일 2 MiB 또는 multipart 요청 본문 한도 초과
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
   /admin/users/batch/teachers:
@@ -10243,5 +10245,7 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '413':
+          description: 명단 파일 2 MiB 또는 multipart 요청 본문 한도 초과
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
