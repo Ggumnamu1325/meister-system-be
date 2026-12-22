@@ -5966,14 +5966,14 @@ paths:
             schema:
               type: object
               properties:
-                appealReason:
+                appeal_reason:
                   type: string
                   example: 점수 산정 기준(동일 자격증 상위 급수) 재검토 요청
                 version:
                   type: integer
                   example: 1
               required:
-              - appealReason
+              - appeal_reason
               - version
       responses:
         '200':
