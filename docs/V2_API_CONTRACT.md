@@ -2259,21 +2259,25 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
 ### [SUB-14] 2단계 확인평가 일괄 확정
 - **Method & Path**: `POST /api/v2/submissions/batch-confirm`
 - **인가(RBAC)**: 관리자(`admin`) 및 관리자가 지정한 교사 (`teacher_delegated_permissions` `BATCH_CONFIRM` 보유 교사)
+- 각 제출물의 점수와 버전을 명시하며 모든 항목이 유효할 때 일괄 확정한다.
 - **Request Body JSON Schema**:
   ```json
   {
     "type": "object",
     "properties": {
-      "submission_ids": { "type": "array", "items": { "type": "integer" } },
+      "entries": { "type": "array", "minItems": 1, "maxItems": 500, "items": { "type": "object", "properties": { "submission_id": { "type": "integer" }, "score": { "type": "number" }, "version": { "type": "integer" } }, "required": ["submission_id", "score", "version"] } },
       "comment": { "type": "string" }
     },
-    "required": ["submission_ids"]
+    "required": ["entries"]
   }
   ```
 - **Request Body Example**:
   ```json
   {
-    "submission_ids": [201, 202, 203, 204],
+    "entries": [
+      { "submission_id": 201, "score": 20.0, "version": 1 },
+      { "submission_id": 202, "score": 15.0, "version": 2 }
+    ],
     "comment": "2026-1차 2단계 교사 확인평가 일괄 확정"
   }
   ```
@@ -2284,7 +2288,7 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
     "code": "SUCCESS",
     "message": "2단계 확인평가가 일괄 확정되었습니다.",
     "data": {
-      "confirmed_count": 4,
+      "confirmed_count": 2,
       "stage": "TEACHER_CONFIRMED"
     },
     "metadata": null,
