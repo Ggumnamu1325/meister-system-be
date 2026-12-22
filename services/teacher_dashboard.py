@@ -1,7 +1,7 @@
 from asyncmy.cursors import DictCursor
 
 from services.calculator import round_decimal
-from services.student_annual_status import load_annual_status
+from services.school_stats import cohort
 
 
 async def dashboard_metrics(conn, ay, scope):
@@ -43,6 +43,10 @@ async def dashboard_metrics(conn, ay, scope):
             (year_id,),
         )
         threshold = (await cur.fetchone())["points"]
+        statuses = {
+            row["student_id"]: row for row in await cohort(conn, cur, ay, grade, class_no)
+        } if roster else {}
+    roster = [row for row in roster if row["student_id"] in statuses]
 
     counts = {field: sum(int(row[field]) for row in roster) for field in (
         "pending_submissions_count", "appeals_count", "pending_volunteer_plans_count",
@@ -50,7 +54,7 @@ async def dashboard_metrics(conn, ay, scope):
     )}
     achieved, alerts = 0, 0
     for row in roster:
-        status = await load_annual_status(conn, row["student_id"], ay["year"])
+        status = statuses[row["student_id"]]
         achieved += status["cert_status"] == "달성"
         alerts += threshold is not None and max(0.0, -status["net_point_total"]) >= threshold
     return {
