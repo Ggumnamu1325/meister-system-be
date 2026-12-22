@@ -4,12 +4,13 @@ from core.audit import record_audit_log
 from core.database import restore_autocommit_or_close, rollback_or_close
 from core.pagination import build_page_metadata
 from core.security import get_client_ip
-from schemas.submission_list import SubmissionListRow
+from schemas.submission_list import StudentSubmissionRow, SubmissionListRow
 
 
-async def list_submissions(conn, actor, student_id, year, area_id, status_code, page, size, request):
+async def list_submissions(conn, actor, student_id, year, area_id, status_code, page, size, request, *,
+                           student_view=False):
     params = (actor.teachers_id, student_id, student_id, year, year, area_id, area_id, status_code, status_code,
-              actor.role, actor.role, actor.student_id, actor.role, actor.uuid)
+              actor.role, actor.role, actor.student_id, actor.role, not student_view, actor.uuid)
     await conn.autocommit(False)
     try:
         async with conn.cursor(cursor=DictCursor) as cur:
@@ -28,14 +29,14 @@ async def list_submissions(conn, actor, student_id, year, area_id, status_code, 
                 AND (%s IS NULL OR a.area_id=%s) AND (%s IS NULL OR s.status_code=%s)
                 AND (%s='admin' OR (%s='student' AND s.student_id=%s) OR (%s='teacher' AND (
                     (tya.position IN ('정담임','부담임') AND tya.grade=sar.grade AND tya.`class`=sar.`class`)
-                    OR (s.data_source='TEACHER_DIRECT' AND s.registered_by_uuid=%s))))""", params,
+                    OR (%s AND s.data_source='TEACHER_DIRECT' AND s.registered_by_uuid=%s))))""", params,
             )
             total = int((await cur.fetchone())["total"])
             await cur.execute(
                 """SELECT s.submission_id,s.student_id,st.name AS student_name,
                 sar.grade*1000+sar.`class`*100+sar.number AS student_number,a.name AS area_name,i.name AS item_name,
                 s.detail,s.activity_date,ss.description AS status,s.status_code,s.approval_stage,s.granted_score,
-                s.version,s.created_at
+                s.version,s.created_at,i.item_id,a.area_id
                 FROM submissions s JOIN students st ON st.student_id=s.student_id
                 JOIN evaluation_items i ON i.item_id=s.item_id
                 JOIN certification_areas a ON a.area_id=i.area_id
@@ -49,10 +50,11 @@ async def list_submissions(conn, actor, student_id, year, area_id, status_code, 
                 AND (%s IS NULL OR a.area_id=%s) AND (%s IS NULL OR s.status_code=%s)
                 AND (%s='admin' OR (%s='student' AND s.student_id=%s) OR (%s='teacher' AND (
                     (tya.position IN ('정담임','부담임') AND tya.grade=sar.grade AND tya.`class`=sar.`class`)
-                    OR (s.data_source='TEACHER_DIRECT' AND s.registered_by_uuid=%s))))
+                    OR (%s AND s.data_source='TEACHER_DIRECT' AND s.registered_by_uuid=%s))))
                 ORDER BY s.submission_id DESC LIMIT %s OFFSET %s""", (*params, size, (page-1)*size),
             )
-            rows = [SubmissionListRow(**row) for row in await cur.fetchall()]
+            row_schema = StudentSubmissionRow if student_view else SubmissionListRow
+            rows = [row_schema(**row) for row in await cur.fetchall()]
         await record_audit_log(
             conn, actor=actor, action_type="SUBMISSION_LIST_READ", target_type="submissions",
             target_id=student_id, ip_address=get_client_ip(request),
