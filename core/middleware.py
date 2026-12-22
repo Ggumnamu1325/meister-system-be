@@ -130,7 +130,8 @@ class SecurityHeadersMiddleware:
 
 DEFAULT_MAX_BODY_BYTES = 2 * 1024 * 1024
 UPLOAD_MAX_BODY_BYTES = 51 * 1024 * 1024
-_UPLOAD_BODY_PATHS = frozenset(
+_ACCOUNT_UPLOAD_PATHS = frozenset({"/api/v2/admin/users/batch/students", "/api/v2/admin/users/batch/teachers"})
+_UPLOAD_BODY_PATHS = _ACCOUNT_UPLOAD_PATHS | frozenset(
     {"/api/v2/uploads", "/api/v2/volunteer/plans", "/api/v2/volunteer/records", "/api/v2/volunteer/records/upload-excel"}
 )
 
@@ -144,6 +145,9 @@ def _resolve_body_limit(method: str, path: str) -> int:
     if method.upper() == "POST" and (
         norm_path in _UPLOAD_BODY_PATHS or norm_path == "/api/v2/admin/promotions/assignments/upload"
     ):
+        if norm_path in _ACCOUNT_UPLOAD_PATHS:
+            # Allow multipart headers and fields in addition to the 2 MiB workbook.
+            return DEFAULT_MAX_BODY_BYTES + 64 * 1024
         return UPLOAD_MAX_BODY_BYTES
     return DEFAULT_MAX_BODY_BYTES
 
