@@ -1,7 +1,7 @@
 from asyncmy.cursors import DictCursor
 
 from core.pagination import build_page_metadata
-from services.student_annual_status import load_annual_status
+from services.school_stats import cohort
 
 
 async def list_class_students(conn, ay, scope, cert_status, search, page, size):
@@ -19,13 +19,17 @@ async def list_class_students(conn, ay, scope, cert_status, search, page, size):
             (ay["year_id"], grade, grade, class_no, class_no, search, search, search),
         )
         roster = await cur.fetchall()
+        statuses = {
+            row["student_id"]: row for row in await cohort(conn, cur, ay, grade, class_no)
+        } if roster else {}
+    roster = [row for row in roster if row["student_id"] in statuses]
 
     offset = (page - 1) * size
     status_filter = {"미달": "미달성", "심사진행중": "검토중"}.get(cert_status, cert_status)
     candidates = roster if status_filter else roster[offset:offset + size]
     rows = []
     for student in candidates:
-        annual = await load_annual_status(conn, student["student_id"], ay["year"])
+        annual = statuses[student["student_id"]]
         if status_filter is not None and annual["cert_status"] != status_filter:
             continue
         rows.append({
