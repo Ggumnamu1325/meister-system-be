@@ -24,11 +24,11 @@ async def get_annual_status(
     redis: StrictRedisWrapper = Depends(get_redis),
 ) -> SrFormat[AnnualCertificationStatus]:
     await check_rate_limit(redis, f"rl:annual-status:{actor.uuid}", limit=120, window_seconds=60)
-    await authorize_student_access(actor, student_id, conn, year=year, request=request)
-    if year is None:
-        year = await resolve_annual_year(conn, year)
-        if actor.role == "teacher":
-            await authorize_student_access(actor, student_id, conn, year=year, request=request)
+    if actor.role == "student":
+        await authorize_student_access(actor, student_id, conn, year=year, request=request)
+    year = await resolve_annual_year(conn, year)
+    if actor.role != "student":
+        await authorize_student_access(actor, student_id, conn, year=year, request=request)
     data = AnnualCertificationStatus.model_validate(await load_annual_status(conn, student_id, year))
     await record_audit_log(
         conn, actor=actor, action_type="ANNUAL_CERTIFICATION_READ", target_type="students",
