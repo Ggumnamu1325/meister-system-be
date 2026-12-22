@@ -6,7 +6,8 @@ from asyncmy.errors import IntegrityError
 from core.audit import record_audit_log
 from core.database import restore_autocommit_or_close, rollback_or_close
 from core.exceptions import AppException, ErrorCode
-from schemas.criteria_area_updates import AreaUpdateView
+from schemas.criteria_area_updates import AreaUpdateView, AreaWeightBatchView
+from services.criteria_seed import OFFICIAL
 
 
 async def update_area(conn, actor, area_id, body, ip_address):
@@ -45,6 +46,11 @@ async def update_area(conn, actor, area_id, body, ip_address):
                     or sum((row["ratio_pct"] for row in candidate), Decimal(0)) != 100
                     or sum((row["max_score"] for row in candidate), Decimal(0)) != 900):
                     raise AppException(ErrorCode.VALIDATION_ERROR, "5개 영역 비율 100%·만점 900점이 필요합니다.")
+            official = {name: Decimal(score) for name, _, score in OFFICIAL}
+            if previous["name"] in official and (
+                updated["name"] != previous["name"] or updated["max_score"] != official[previous["name"]]
+            ):
+                raise AppException(ErrorCode.CONFLICT, "공식 영역 이름과 만점은 변경할 수 없습니다.")
             if updated["name"] != previous["name"]:
                 await cur.execute(
                     """SELECT COUNT(*) AS total FROM merits WHERE year_id=%s AND related_area=%s
@@ -70,6 +76,46 @@ async def update_area(conn, actor, area_id, body, ip_address):
         if exc.args and exc.args[0] == 1062:
             raise AppException(ErrorCode.CONFLICT, "같은 학년도와 학년에 동일한 영역명이 있습니다.") from exc
         raise
+    except BaseException:
+        await rollback_or_close(conn)
+        raise
+    finally:
+        await restore_autocommit_or_close(conn)
+
+
+async def update_area_weights(conn, actor, year, grade, body, ip_address):
+    await conn.autocommit(False)
+    try:
+        async with conn.cursor(cursor=DictCursor) as cur:
+            await cur.execute("SELECT year_id,status FROM academic_years WHERE year=%s FOR UPDATE", (year,))
+            academic_year = await cur.fetchone()
+            if not academic_year:
+                raise AppException(ErrorCode.NOT_FOUND)
+            if academic_year["status"] == "CLOSED":
+                raise AppException(ErrorCode.INACTIVE_YEAR)
+            await cur.execute(
+                """SELECT area_id,ratio_pct FROM certification_areas
+                WHERE year_id=%s AND grade=%s ORDER BY area_id FOR UPDATE""",
+                (academic_year["year_id"], grade),
+            )
+            previous = await cur.fetchall()
+            weights = {entry.area_id: entry.weight for entry in body.areas}
+            if len(previous) != 5 or {area["area_id"] for area in previous} != set(weights):
+                raise AppException(ErrorCode.VALIDATION_ERROR, "해당 학년의 5개 영역을 모두 지정해야 합니다.")
+            for area in previous:
+                await cur.execute(
+                    "UPDATE certification_areas SET ratio_pct=%s WHERE area_id=%s",
+                    (weights[area["area_id"]], area["area_id"]),
+                )
+            await record_audit_log(
+                conn, actor=actor, action_type="UPDATE_CERTIFICATION_AREA", target_type="academic_years",
+                target_id=academic_year["year_id"], ip_address=ip_address,
+                details={"grade": grade, "previous": [
+                    {"area_id": row["area_id"], "weight": str(row["ratio_pct"])} for row in previous
+                ], "updated": body.model_dump(mode="json")}, raise_on_error=True,
+            )
+        await conn.commit()
+        return AreaWeightBatchView(year=year, grade=grade, areas=body.areas)
     except BaseException:
         await rollback_or_close(conn)
         raise

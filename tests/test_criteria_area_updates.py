@@ -67,3 +67,41 @@ async def test_audit_failure_rolls_back_description(monkeypatch):
         await service.update_area(conn,SimpleNamespace(),1,AreaUpdate(description="설명"),None)
     conn.rollback.assert_awaited_once()
     conn.commit.assert_not_awaited()
+
+
+def test_area_weight_batch_requires_five_unique_areas_and_total_100():
+    from schemas.criteria_area_updates import AreaWeightBatch
+
+    with pytest.raises(ValidationError):
+        AreaWeightBatch(areas=[{"area_id": 1, "weight": 20}] * 5)
+    with pytest.raises(ValidationError):
+        AreaWeightBatch(areas=[{"area_id": i, "weight": 10} for i in range(1, 6)])
+    valid = AreaWeightBatch(areas=[{"area_id": i, "weight": 20} for i in range(1, 6)])
+    assert len(valid.areas) == 5
+
+
+async def test_batch_area_weights_roll_back_when_audit_fails(monkeypatch):
+    from schemas.criteria_area_updates import AreaWeightBatch
+
+    conn, cur = db()
+    cur.fetchone = AsyncMock(return_value={"year_id": 1, "status": "ACTIVE"})
+    body = AreaWeightBatch(areas=[{"area_id": i, "weight": 20} for i in range(1, 6)])
+    monkeypatch.setattr(service, "record_audit_log", AsyncMock(side_effect=RuntimeError("audit failed")))
+    with pytest.raises(RuntimeError):
+        await service.update_area_weights(conn, SimpleNamespace(), 2026, 0, body, None)
+    conn.rollback.assert_awaited_once()
+    conn.commit.assert_not_awaited()
+
+
+async def test_official_area_name_cannot_change():
+    from services.criteria_seed import OFFICIAL
+
+    conn, cur = db()
+    areas = await cur.fetchall()
+    areas[0]["name"] = OFFICIAL[0][0]
+    areas[0]["max_score"] = Decimal(OFFICIAL[0][2])
+    cur.fetchall.return_value = areas
+    with pytest.raises(AppException) as exc:
+        await service.update_area(conn, SimpleNamespace(), 1, AreaUpdate(name="새 영역"), None)
+    assert exc.value.error_code == ErrorCode.CONFLICT
+    conn.commit.assert_not_awaited()

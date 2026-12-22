@@ -37,3 +37,26 @@ class AreaUpdateView(StrictBaseModel):
     @field_serializer("weight", "ratio", "max_score", when_used="json")
     def number(self, value):
         return float(value) if value is not None else None
+
+
+class AreaWeightEntry(StrictBaseModel):
+    area_id: int = Field(ge=1, le=2147483647)
+    weight: Decimal = Field(ge=0, le=100, decimal_places=2)
+
+
+class AreaWeightBatch(StrictBaseModel):
+    areas: list[AreaWeightEntry] = Field(min_length=5, max_length=5)
+
+    @model_validator(mode="after")
+    def validate_areas(self):
+        if len({area.area_id for area in self.areas}) != 5:
+            raise ValueError("영역 ID가 중복되었습니다.")
+        if sum((area.weight for area in self.areas), Decimal(0)) != 100:
+            raise ValueError("영역 비율 합계는 100%여야 합니다.")
+        return self
+
+
+class AreaWeightBatchView(StrictBaseModel):
+    year: int
+    grade: int
+    areas: list[AreaWeightEntry]
