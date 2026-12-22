@@ -132,6 +132,7 @@ async def env(monkeypatch, tmp_path):
                     )
                     await cur.execute("DELETE FROM merits WHERE student_id=%s", (sid,))
                     await cur.execute("DELETE FROM volunteer_records WHERE student_id=%s", (sid,))
+                    await cur.execute("DELETE FROM volunteer_plans WHERE student_id=%s", (sid,))
                     await cur.execute("DELETE FROM student_academic_records WHERE student_id=%s", (sid,))
                     await cur.execute("DELETE FROM students WHERE student_id=%s", (sid,))
                 for actor in actors:
@@ -443,7 +444,12 @@ async def test_sql_alembic_upgrade_downgrade_and_fresh_ddl_compatibility(env):
         "DATABASE_NAME": cfg["db"],
     }
     python = str(Path(".venv/bin/python").absolute())
-    for args in [("stamp", "0003_user_policy_consents"), ("upgrade", "head"), ("downgrade", "0003_user_policy_consents"), ("upgrade", "head")]:
+    for args in [
+        ("stamp", "0003_user_policy_consents"),
+        ("upgrade", "head"),
+        ("downgrade", "0003_user_policy_consents"),
+        ("upgrade", "head"),
+    ]:
         result = await asyncio.to_thread(
             subprocess.run, [python, "-m", "alembic", *args], env=settings, capture_output=True, text=True
         )
@@ -503,3 +509,77 @@ async def test_excel_concurrent_previews_dedup_and_confirmation_audit_rollback(e
             "SELECT COUNT(*) FROM notifications WHERE recipient_uuid=%s AND category='VOLUNTEER'", (a[0].uuid,)
         )
         assert (await cur.fetchone())[0] == 1
+
+
+async def test_plan_record_and_notification_http_journey(env):
+    _, _, _, actors, client, headers, _ = env
+
+    async def call(method, path, who, status, **kwargs):
+        response = await client.request(method, "/api/v2" + path, headers=headers(who), **kwargs)
+        assert response.status_code == status, (method, path, response.text)
+        return response.json()["data"]
+
+    plans = "/volunteer/plans"
+    records = "/volunteer/records"
+    file = {"file": ("evidence.txt", b"Volunteer activity evidence", "text/plain")}
+    shared = {"title": "봉사", "location_type": "OUTSCHOOL", "category": "GENERAL", "organization": "학교"}
+    plan = dict(shared, start_date="2035-03-05", end_date="2035-03-05", estimated_hours="1", plan_content="활동 계획")
+    pid = (await call("POST", plans, 0, 201, data=plan, files=file))["plan_id"]
+    await call("GET", plans, 0, 200)
+    await call("GET", f"{plans}/{pid}", 0, 200)
+    await call("PATCH", f"{plans}/{pid}", 0, 200, json={"version": 1, "activity_name": "수정한 계획"})
+    await call("PATCH", f"{plans}/{pid}/review", 2, 200, json={"version": 2, "status": "APPROVED"})
+    disposable = (await call("POST", plans, 0, 201, data=plan, files=file))["plan_id"]
+    await call("DELETE", f"{plans}/{disposable}?version=1", 0, 200)
+
+    record = dict(
+        shared,
+        activity_date="2035-03-06",
+        applied_hours="1",
+        activity_content="활동 내용",
+        confirmation_number="CERT-SMOKE",
+    )
+    rid = (await call("POST", records, 0, 201, data=record, files=file))["volunteer_id"]
+    await call("GET", records, 0, 200)
+    await call("GET", f"{records}/{rid}", 0, 200)
+    await call("PATCH", f"{records}/{rid}", 0, 200, json={"version": 1, "title": "수정한 실적"})
+    await call("POST", f"{records}/{rid}/download-ticket", 0, 200)
+    await call(
+        "PATCH", f"{records}/{rid}/review", 2, 200, json={"version": 2, "status": "APPROVED", "approved_hours": 1}
+    )
+    disposable = (await call("POST", records, 0, 201, data=dict(record, activity_date="2035-03-07"), files=file))[
+        "volunteer_id"
+    ]
+    await call("DELETE", f"{records}/{disposable}?version=1", 0, 200)
+
+    await call(
+        "POST",
+        records + "/batch-grant",
+        2,
+        200,
+        json={
+            "student_ids": [actors[0].student_id, actors[1].student_id],
+            "title": "활동",
+            "category": "GENERAL",
+            "organization": "학교",
+            "activity_date": "2035-03-08",
+            "approved_hours": 1,
+            "activity_content": "활동",
+        },
+    )
+    await call(
+        "POST",
+        "/volunteer/penalty-offset",
+        2,
+        201,
+        json={
+            "student_id": actors[0].student_id,
+            "volunteer_hours": 1,
+            "activity_date": "2035-03-08",
+            "reason": "선도 이수",
+        },
+    )
+    await call("GET", "/notifications/unread-count", 0, 200)
+    notes = await call("GET", "/notifications", 0, 200)
+    await call("PATCH", f"/notifications/{notes['items'][0]['notification_id']}/read", 0, 200)
+    await call("PATCH", "/notifications/read-all", 0, 200)
