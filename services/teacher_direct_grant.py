@@ -41,7 +41,9 @@ async def grant_direct(conn, actor, body, ip_address):
                 raise AppException(ErrorCode.INVALID_SCORE)
             await cur.execute(
                 """SELECT r.grade FROM students s JOIN student_academic_records r ON s.student_id=r.student_id
-                WHERE s.student_id=%s AND r.year_id=%s AND COALESCE(s.is_deleted,FALSE)=FALSE FOR SHARE""",
+                JOIN users u ON u.uuid=s.uuid
+                WHERE s.student_id=%s AND r.year_id=%s AND COALESCE(s.is_deleted,FALSE)=FALSE
+                  AND u.is_deleted=FALSE FOR SHARE""",
                 (body.student_id, year_id),
             )
             record = await cur.fetchone()
