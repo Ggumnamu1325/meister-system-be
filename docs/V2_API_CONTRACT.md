@@ -1288,7 +1288,8 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
 - **인가(RBAC)**: 로그인 사용자 전원
 - **Query Parameters**:
   - `year`: int (선택, 기본: 현재 활성 연도)
-  - `grade`: int (선택, 1~3)
+  - `grade`: int (선택, 1~3). 생략 시 공통 영역을 반환하며, 공통 영역이 없으면 학년별 영역을 반환합니다.
+- `assigned_teachers`는 이전 응답 형식과의 호환을 위해 빈 배열을 반환합니다.
 - **Response Body (`200 OK`)**:
   ```json
   {
@@ -1310,7 +1311,7 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
             "scoring_type": 1,
             "requires_evidence": true,
             "rule_config": { "type": "LOOKUP_TABLE" },
-            "assigned_teachers": [{ "teacher_id": 11, "name": "김교사" }]
+            "assigned_teachers": []
           }
         ]
       }
