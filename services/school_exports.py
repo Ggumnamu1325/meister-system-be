@@ -1,10 +1,10 @@
 import csv
 from io import BytesIO, StringIO
+from itertools import batched
 
 from openpyxl import Workbook
-from reportlab.pdfbase import pdfmetrics
-from reportlab.pdfbase.cidfonts import UnicodeCIDFont
-from reportlab.pdfgen.canvas import Canvas
+from pypdf import PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 
@@ -76,6 +76,38 @@ async def add_comments(cur, year_id, grade, class_no, students):
             student["comments"] = (student.get("comments", "") + " " + comment["teacher_comment"]).strip()[:32767]
 
 
+# Predefined Korean CID font and Unicode CMap used by the statistics report.
+_PDF_RESOURCES = b"""<< /Font << /F1 <<
+    /Type /Font /Subtype /Type0 /BaseFont /HYSMyeongJo-Medium /Encoding /UniKS-UCS2-H
+    /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /HYSMyeongJo-Medium
+        /CIDSystemInfo << /Registry (Adobe) /Ordering (Korea1) /Supplement 1 >>
+        /FontDescriptor << /Type /FontDescriptor /FontName /HYSMyeongJo-Medium /Flags 6
+            /FontBBox [0 -148 1001 880] /ItalicAngle 0 /Ascent 752 /Descent -271 /CapHeight 737 /StemV 58 >>
+        /DW 1000 /W [1 5 500 6 [1000] 7 14 500 15 [300 500] 17 26 625 27 95 500]
+    >>]
+>> >> >>"""
+
+
+def _write_stats_pdf(rows, buf):
+    writer = PdfWriter()
+    resources = DictionaryObject.read_from_stream(BytesIO(_PDF_RESOURCES), None)
+    columns = (30, 90, 145, 205, 270, 340, 420, 740)
+    for batch in batched(rows, 24):
+        page = writer.add_blank_page(width=842, height=595)
+        page[NameObject("/Resources")] = resources
+        commands = ["BT /F1 11 Tf"]
+        for index, row in enumerate(batch):
+            for x, value in zip(columns, row, strict=True):
+                # Only hex digits from each cell enter the content stream, never PDF operators.
+                text = str(value).encode("utf-16-be").hex()
+                commands.append(f"1 0 0 1 {x} {550 - 21 * index} Tm <{text}> Tj")
+        commands.append("ET")
+        content = DecodedStreamObject()
+        content.set_data("\n".join(commands).encode("ascii"))
+        page.replace_contents(content.flate_encode())
+    writer.write(buf)
+
+
 def render(rows, fmt):
     buf = BytesIO()
     if fmt == "csv":
@@ -83,15 +115,7 @@ def render(rows, fmt):
         csv.writer(text).writerows(sanitize_excel_row(r) for r in rows)
         return text.getvalue().encode("utf-8-sig")
     if fmt == "pdf":
-        pdfmetrics.registerFont(UnicodeCIDFont("HYSMyeongJo-Medium"))
-        pdf = Canvas(buf, pagesize=(842, 595))
-        for i, row in enumerate(rows):
-            if i and i % 24 == 0:
-                pdf.showPage()
-            pdf.setFont("HYSMyeongJo-Medium", 11)
-            for x, value in zip([30, 90, 145, 205, 270, 340, 420, 740], row, strict=True):
-                pdf.drawString(x, 550 - 21 * (i % 24), str(value))
-        pdf.save()
+        _write_stats_pdf(rows, buf)
     else:
         book = Workbook(write_only=True)
         sheet = book.create_sheet("인증 현황")

@@ -9,6 +9,7 @@ import httpx
 import pytest
 from openpyxl import Workbook, load_workbook
 from pydantic import TypeAdapter, ValidationError
+from pypdf import PdfReader
 
 from core.exceptions import AppException, ErrorCode
 from core.middleware import DEFAULT_MAX_BODY_BYTES, _resolve_body_limit
@@ -138,6 +139,18 @@ def test_stats_export_grade_separation_and_safe_cells():
     assert load_workbook(BytesIO(content)).active["G2"].value == "'=formula"
     assert "'=formula" in school_exports.render(rows, "csv").decode("utf-8-sig")
     assert school_exports.render(rows, "pdf").startswith(b"%PDF")
+
+
+@pytest.mark.security
+def test_stats_pdf_korean_text_and_page_boundary():
+    label = "직업기초능력 (실습) > Tj ET"
+    rows = [[2026, 1, 10, 8, 1, 1, f"{label} {i}", 80.0] for i in range(25)]
+    document = PdfReader(BytesIO(school_exports.render(iter(rows), "pdf")), strict=True)
+    first, second = document.pages
+    assert first.mediabox.width == 842 and first.mediabox.height == 595
+    assert first.extract_text().count(label) == 24
+    assert f"{label} 24" in second.extract_text()
+    assert "80.0" in second.extract_text()
 
 
 @pytest.mark.security
