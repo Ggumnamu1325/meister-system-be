@@ -6413,8 +6413,7 @@ paths:
     post:
       tags: *id005
       summary: 다중 학생 역량 실적 임의 일괄 등록 (즉시 인정)
-      description: 모든 교사(role=teacher)가 다수 학생에게 동일 평가 항목 실적을 임의 부여하며, 부여 즉시 인정완료(status_code 3) 처리합니다. 부분 실패 시 failures
-        목록을 보고합니다.
+      description: 모든 교사(role=teacher)가 다수 학생에게 동일 평가 항목 실적을 임의 부여하며, 부여 즉시 인정완료(status_code 3) 처리합니다. 부분 실패 시 failed_student_ids 및 failures 목록을 보고합니다. 일회용 임시 항목은 다중 부여 대상에서 제외하며, 이전 예시의 camelCase 요청 이름도 호환합니다.
       requestBody:
         required: true
         content:
@@ -6422,21 +6421,24 @@ paths:
             schema:
               type: object
               properties:
-                studentIds:
+                student_ids:
                   type: array
+                  minItems: 1
+                  maxItems: 100
+                  uniqueItems: true
                   items:
                     type: integer
                   example:
                   - 101
                   - 102
                   - 103
-                itemId:
+                item_id:
                   type: integer
                   example: 108
-                detail:
+                content:
                   type: string
                   example: 마이스터 인성 캠프 수료 (20시간)
-                activityDate:
+                activity_date:
                   type: string
                   format: date
                   example: '2026-05-15'
@@ -6447,10 +6449,8 @@ paths:
                   type: string
                   example: 단체 캠프 전원 수료 확인
               required:
-              - studentIds
-              - itemId
-              - detail
-              - activityDate
+              - student_ids
+              - item_id
               - score
       responses:
         '200':

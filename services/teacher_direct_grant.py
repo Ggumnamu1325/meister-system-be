@@ -7,20 +7,28 @@ from core.database import restore_autocommit_or_close, rollback_or_close
 from core.exceptions import AppException, ErrorCode
 from schemas.common import KST
 from schemas.teacher_direct_grant import DirectGrantView
+from services.volunteer_record_validation import semester_for
 
 
-async def grant_direct(conn, actor, body, ip_address):
+async def grant_direct(
+    conn, actor, body, ip_address, *, activity_date=None, comment=None, allow_temporary=True, expected_year_id=None,
+):
     if actor.role != "teacher" or actor.teachers_id is None:
         raise AppException(ErrorCode.FORBIDDEN)
     today = datetime.now(KST).date()
+    day = activity_date or today
+    if day > today:
+        raise AppException(ErrorCode.VALIDATION_ERROR, "미래 활동일은 지정할 수 없습니다.")
     await conn.autocommit(False)
     try:
         async with conn.cursor(cursor=DictCursor) as cur:
-            await cur.execute("SELECT year_id FROM academic_years WHERE status='ACTIVE' FOR SHARE")
+            await cur.execute("SELECT year_id,year FROM academic_years WHERE status='ACTIVE' FOR SHARE")
             year = await cur.fetchone()
-            if year is None:
+            if year is None or (expected_year_id is not None and year["year_id"] != expected_year_id):
                 raise AppException(ErrorCode.INACTIVE_YEAR)
             year_id = year["year_id"]
+            if activity_date is not None:
+                semester_for(activity_date, year["year"])
             await cur.execute(
                 """SELECT i.is_active,i.is_temporary,i.is_consumed,i.created_by_teacher_id,
                           COALESCE(i.target_grade,0) AS target_grade,a.grade AS area_grade,
@@ -33,6 +41,8 @@ async def grant_direct(conn, actor, body, ip_address):
             if item is None or not item["is_active"]:
                 raise AppException(ErrorCode.NOT_FOUND)
             if item["is_temporary"]:
+                if not allow_temporary:
+                    raise AppException(ErrorCode.CONFLICT, "일회용 임시 항목은 다중 부여에 사용할 수 없습니다.")
                 if item["created_by_teacher_id"] != actor.teachers_id:
                     raise AppException(ErrorCode.FORBIDDEN)
                 if item["is_consumed"]:
@@ -52,11 +62,11 @@ async def grant_direct(conn, actor, body, ip_address):
             grade = record["grade"]
             if item["target_grade"] not in (0, grade) or item["area_grade"] not in (0, grade):
                 raise AppException(ErrorCode.VALIDATION_ERROR, "평가 항목의 대상 학년이 일치하지 않습니다.")
-            if grade == 3 and 3 <= today.month <= 7:
+            if grade == 3 and 3 <= day.month <= 7:
                 await cur.execute(
                     """SELECT is_closed FROM monthly_evaluation_closures
                     WHERE year_id=%s AND grade=3 AND eval_month=%s FOR SHARE""",
-                    (year_id, today.month),
+                    (year_id, day.month),
                 )
                 closure = await cur.fetchone()
                 if closure and closure["is_closed"]:
@@ -71,17 +81,17 @@ async def grant_direct(conn, actor, body, ip_address):
             await cur.execute(
                 """INSERT INTO submissions
                 (student_id,item_id,activity_year_id,activity_grade,activity_date,detail,status_code,granted_score,
-                 reviewer_id,reviewed_at,registered_by_uuid,data_source,approval_stage)
-                VALUES (%s,%s,%s,%s,%s,%s,3,%s,%s,UTC_TIMESTAMP(),%s,'TEACHER_DIRECT','TEACHER_CONFIRMED')""",
-                (body.student_id, body.item_id, year_id, grade, today, body.content, body.score,
-                 actor.teachers_id, actor.uuid),
+                 reviewer_id,reviewed_at,registered_by_uuid,teacher_comment,data_source,approval_stage)
+                VALUES (%s,%s,%s,%s,%s,%s,3,%s,%s,UTC_TIMESTAMP(),%s,%s,'TEACHER_DIRECT','TEACHER_CONFIRMED')""",
+                (body.student_id, body.item_id, year_id, grade, day, body.content, body.score,
+                 actor.teachers_id, actor.uuid, comment),
             )
             submission_id = cur.lastrowid
             await cur.execute(
                 """INSERT INTO submissions_logs
                 (submission_id,modifier_uuid,action_type,new_status_code,new_score,comment)
                 VALUES (%s,%s,'TEACHER_DIRECT',3,%s,%s)""",
-                (submission_id, actor.uuid, body.score, body.content),
+                (submission_id, actor.uuid, body.score, comment or body.content),
             )
         await record_audit_log(
             conn, actor=actor, action_type="SUBMISSION_DIRECT_GRANT", target_type="submissions",

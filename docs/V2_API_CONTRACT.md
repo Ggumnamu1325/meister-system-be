@@ -2172,6 +2172,8 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
 ### [SUB-12] 다중 학생 일괄 실적 등록 (즉시 인정)
 - **Method & Path**: `POST /api/v2/submissions/batch`
 - **인가(RBAC)**: 교사 전체 (`role == "teacher"`, 학급 제한 없음 — 부여 즉시 인정 완료 `status_code=3`)
+- 학생 ID는 중복 없이 1~100개를 받습니다. 일회용 임시 항목은 개별 직접 부여에서만 사용할 수 있습니다.
+- 부분 실패는 failed_student_ids와 failures 배열로 반환합니다. 유효한 학생은 각각 독립적으로 실적·감사 트랜잭션을 완료합니다.
 - **Request Body JSON Schema**:
   ```json
   {
