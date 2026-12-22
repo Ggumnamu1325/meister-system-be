@@ -40,3 +40,27 @@ async def test_annual_status_uses_approved_data_and_common_grade_thresholds(monk
     assert status["volunteer_hours"] == 32.5
     assert status["demerit_total"] == -2
     assert status["unmet_areas"] == []
+
+
+async def test_batch_keeps_student_data_separate_and_query_count_fixed(monkeypatch):
+    from services import student_annual_status as service
+
+    conn, cursor = MagicMock(), AsyncMock()
+    conn.cursor.return_value.__aenter__.return_value = cursor
+    records = [{"student_id": sid, "year_id": 1, "year": 2026, "grade": 2, "class_no": 1, "number": sid}
+               for sid in (11, 12)]
+    areas = [{"area_id": 1, "grade": 0, "name": "기준", "ratio_pct": 100, "max_score": 90}]
+    submissions = [{"student_id": 11, "area_id": 1, "item_id": 1, "status_code": 3, "granted_score": 50}]
+    cursor.fetchall.side_effect = [records, areas, submissions, [], [], [{"student_id": 12, "hours": 4}]]
+    cursor.fetchone.return_value = None
+    thresholds = AsyncMock(return_value=[
+        {"area_id": 1, "grade": 2, "s_threshold_pct": 90, "a_threshold_pct": 80, "b_threshold_pct": 70},
+    ])
+    monkeypatch.setattr(service, "load_thresholds", thresholds)
+
+    statuses = await service.load_annual_statuses(conn, [11, 12], 2026)
+
+    assert (statuses[11]["total_score"], statuses[12]["total_score"]) == (50, 0)
+    assert (statuses[11]["volunteer_hours"], statuses[12]["volunteer_hours"]) == (0, 4)
+    assert cursor.execute.await_count == 7
+    thresholds.assert_awaited_once_with(conn, 2026, None)

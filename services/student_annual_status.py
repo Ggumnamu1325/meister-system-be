@@ -1,3 +1,6 @@
+import json
+from collections import defaultdict
+
 from asyncmy.cursors import DictCursor
 
 from core.exceptions import AppException, ErrorCode
@@ -78,6 +81,11 @@ async def load_annual_status(conn, student_id, year):
         hours = (await cur.fetchone())["hours"]
 
     thresholds = await load_thresholds(conn, record["year"], grade)
+    return _annual_result(record, areas, submissions, merits, groups, policy, hours, thresholds)
+
+
+def _annual_result(record, areas, submissions, merits, groups, policy, hours, thresholds):
+    grade = record["grade"]
     ratios = {row["area_id"]: float(row["ratio_pct"] or 0) for row in areas}
     result = calculate_student_certification(
         areas, [row for row in submissions if row["area_id"] in ratios], merits,
@@ -103,3 +111,86 @@ async def load_annual_status(conn, student_id, year):
             for row in result["areas"]
         ],
     }
+
+
+async def load_annual_statuses(conn, student_ids, year):
+    """인가된 학생들의 동일 학년도 집계 입력을 일괄 조회한다."""
+    if not student_ids:
+        return {}
+    ids = json.dumps(list(dict.fromkeys(student_ids)))
+    async with conn.cursor(cursor=DictCursor) as cur:
+        await cur.execute(
+            """SELECT r.student_id,y.year,y.year_id,r.grade,r.class AS class_no,r.number
+            FROM JSON_TABLE(%s,'$[*]' COLUMNS(sid INT PATH '$')) requested
+            JOIN student_academic_records r ON requested.sid=r.student_id
+            JOIN academic_years y ON y.year_id=r.year_id JOIN students s ON s.student_id=r.student_id
+            JOIN users u ON u.uuid=s.uuid
+            WHERE y.year=%s AND COALESCE(s.is_deleted,FALSE)=FALSE AND u.is_deleted=FALSE""",
+            (ids, year),
+        )
+        records = await cur.fetchall()
+        if not records:
+            return {}
+        ids = json.dumps([row["student_id"] for row in records])
+        year_id = records[0]["year_id"]
+        await cur.execute(
+            """SELECT area_id,grade,name,ratio_pct,max_score FROM certification_areas
+            WHERE year_id=%s ORDER BY display_order,area_id""", (year_id,),
+        )
+        areas = defaultdict(list)
+        for row in await cur.fetchall():
+            areas[row["grade"]].append(row)
+        await cur.execute(
+            """SELECT s.student_id,s.status_code,s.granted_score,i.item_id,i.area_id,i.name AS item_name,
+                i.group_id,i.max_score AS item_max_score,i.scoring_type,i.rule_config,
+                i.target_grade,i.max_count_per_year,i.max_score_per_grade,s.activity_year_id
+            FROM JSON_TABLE(%s,'$[*]' COLUMNS(sid INT PATH '$')) requested
+            JOIN submissions s ON requested.sid=s.student_id
+            JOIN evaluation_items i ON i.item_id=s.item_id JOIN certification_areas a ON a.area_id=i.area_id
+            WHERE COALESCE(s.activity_year_id,a.year_id)=%s AND COALESCE(s.is_deleted,FALSE)=FALSE""",
+            (ids, year_id),
+        )
+        submissions = defaultdict(list)
+        for row in await cur.fetchall():
+            submissions[row["student_id"]].append(row)
+        await cur.execute(
+            """SELECT g.group_id,g.name,g.max_score,g.aggregation_type,g.rule_config
+            FROM evaluation_item_groups g JOIN certification_areas a ON a.area_id=g.area_id WHERE a.year_id=%s""",
+            (year_id,),
+        )
+        groups = {row["group_id"]: row for row in await cur.fetchall()}
+        await cur.execute(
+            """SELECT m.student_id,m.type,m.points,m.related_area
+            FROM JSON_TABLE(%s,'$[*]' COLUMNS(sid INT PATH '$')) requested
+            JOIN merits m ON requested.sid=m.student_id
+            WHERE m.year_id=%s AND m.is_reflected=TRUE AND COALESCE(m.is_deleted,FALSE)=FALSE""",
+            (ids, year_id),
+        )
+        merits = defaultdict(list)
+        for row in await cur.fetchall():
+            merits[row["student_id"]].append(row)
+        await cur.execute(
+            """SELECT min_total_score,required_min_area_grade,min_achieved_area_count,pass_grades_json
+            FROM certification_policies WHERE year_id=%s""", (year_id,),
+        )
+        policy = await cur.fetchone()
+        await cur.execute(
+            """SELECT v.student_id,SUM(v.approved_hours) AS hours
+            FROM JSON_TABLE(%s,'$[*]' COLUMNS(sid INT PATH '$')) requested
+            JOIN volunteer_records v ON requested.sid=v.student_id
+            WHERE v.year_id=%s AND v.status='APPROVED' AND v.is_counted_as_volunteer=TRUE
+              AND v.is_disciplinary=FALSE AND COALESCE(v.is_deleted,FALSE)=FALSE GROUP BY v.student_id""",
+            (ids, year_id),
+        )
+        hours = {row["student_id"]: row["hours"] or 0 for row in await cur.fetchall()}
+    thresholds = defaultdict(list)
+    for row in await load_thresholds(conn, year, None):
+        thresholds[row["grade"]].append(row)
+    statuses = {}
+    for record in records:
+        sid, grade = record["student_id"], record["grade"]
+        statuses[sid] = _annual_result(
+            record, areas.get(grade, areas[0]), submissions[sid], merits[sid],
+            groups, policy, hours.get(sid, 0), thresholds[grade],
+        )
+    return statuses
