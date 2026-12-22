@@ -11,9 +11,15 @@ from services.volunteer_record_validation import semester_for
 
 
 async def grant_direct(
-    conn, actor, body, ip_address, *, activity_date=None, comment=None, allow_temporary=True, expected_year_id=None,
+    conn, actor, body, ip_address, *, activity_date=None, comment=None, allow_temporary=True, expected_year_id=None, excel_import=False,
 ):
-    if actor.role != "teacher" or actor.teachers_id is None:
+    if excel_import:
+        if actor.role != "admin" and not (
+            actor.role == "teacher" and actor.teachers_id is not None and "EXCEL_UPLOAD" in actor.delegated_permissions
+        ):
+            raise AppException(ErrorCode.FORBIDDEN)
+        allow_temporary = False
+    elif actor.role != "teacher" or actor.teachers_id is None:
         raise AppException(ErrorCode.FORBIDDEN)
     today = datetime.now(KST).date()
     day = activity_date or today
@@ -94,7 +100,7 @@ async def grant_direct(
                 (submission_id, actor.uuid, body.score, comment or body.content),
             )
         await record_audit_log(
-            conn, actor=actor, action_type="SUBMISSION_DIRECT_GRANT", target_type="submissions",
+            conn, actor=actor, action_type="SUBMISSION_EXCEL_GRANT" if excel_import else "SUBMISSION_DIRECT_GRANT", target_type="submissions",
             target_id=submission_id, ip_address=ip_address, details={"student_id": body.student_id,
                 "item_id": body.item_id, "year_id": year_id, "score": str(body.score)}, raise_on_error=True,
         )
