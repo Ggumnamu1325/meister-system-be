@@ -102,6 +102,7 @@ def annual_status(record, areas, submissions, merits, policy, groups, hours, thr
         "pending_count": result["pendingCount"], "merit_total": result["activeMerits"],
         "demerit_total": -result["activeDemerits"] if result["activeDemerits"] else 0.0, "net_point_total": result["pointTotal"],
         "volunteer_hours": round_decimal(hours, 2),
+        "net_demerits": result["netDemerits"],
         "areas": [
             {"area_id": row["areaId"], "name": row["area"], "ratio": ratios[row["areaId"]],
              "score": row["score"], "max_score": row["maxScore"], "grade": row["grade"], "status": row["status"],

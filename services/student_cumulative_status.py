@@ -6,7 +6,7 @@ from services.student_annual_status import load_annual_status
 from services.thresholds import load_thresholds
 
 
-async def cumulative_record(conn, student_id):
+async def cumulative_record(conn, student_id, *, through_year=None):
     async with conn.cursor(cursor=DictCursor) as cur:
         await cur.execute(
             """SELECT r.grade,r.class AS class_no,r.number,y.year,y.year_id,s.name
@@ -14,8 +14,9 @@ async def cumulative_record(conn, student_id):
             JOIN students s ON s.student_id=r.student_id JOIN users u ON u.uuid=s.uuid
             WHERE r.student_id=%s AND COALESCE(s.is_deleted,FALSE)=FALSE AND u.is_deleted=FALSE
               AND (s.retention_until IS NULL OR s.retention_until>=CURDATE())
+              AND (%s IS NULL OR y.year<=%s)
               AND r.record_status NOT IN ('TRANSFERRED_OUT','DROPPED_OUT','LEAVE')
-            ORDER BY y.year DESC LIMIT 3""", (student_id,),
+            ORDER BY y.year DESC LIMIT 3""", (student_id, through_year, through_year),
         )
         records = await cur.fetchall()
     if not records:
@@ -23,7 +24,7 @@ async def cumulative_record(conn, student_id):
     return records
 
 
-async def load_cumulative_status(conn, student_id, records):
+async def load_cumulative_status(conn, student_id, records, *, include_yearly_summary=True):
     reference = records[0]
     year_ids = tuple(row["year_id"] for row in records)
     # At most three academic years; repeat the last bind to keep statement text constant.
@@ -79,10 +80,11 @@ async def load_cumulative_status(conn, student_id, records):
         thresholds_by_area={row["area_id"]: row for row in thresholds},
     )
     yearly = []
-    for record in reversed(records):
-        annual = await load_annual_status(conn, student_id, record["year"])
-        yearly.append({"grade": record["grade"], "year": record["year"],
-                       "score": annual["total_score"], "status": annual["cert_status"]})
+    if include_yearly_summary:
+        for record in reversed(records):
+            annual = await load_annual_status(conn, student_id, record["year"])
+            yearly.append({"grade": record["grade"], "year": record["year"],
+                           "score": annual["total_score"], "status": annual["cert_status"]})
     return {
         "student_id": student_id, "name": reference["name"],
         "student_number": reference["grade"] * 1000 + reference["class_no"] * 100 + reference["number"],
