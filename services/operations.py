@@ -57,7 +57,7 @@ async def operation(actor, ip, action, kind, target=None, details=None):
             # Job completion must still be recorded if the initiating account was disabled.
             if action not in {"TASK_SUCCESS", "TASK_FAILED"}:
                 await lock_actor(conn, actor)
-            if actor.role == "teacher" and action in {"NEIS_EXPORT", "AI_TEACHER_CHAT", "AI_CHAT_SAVE", "AI_RECOMMEND"}:
+            if actor.role == "teacher" and action in {"AI_TEACHER_CHAT", "AI_CHAT_SAVE", "AI_RECOMMEND"}:
                 await verify_assignment(cur, actor)
             yield conn, cur
             await record_audit_log(
@@ -90,18 +90,26 @@ async def operation(actor, ip, action, kind, target=None, details=None):
         raise AppException(ErrorCode.SERVICE_UNAVAILABLE) from exc
 
 
-async def verify_assignment(cur, actor):
-    """An Actor can predate a reassignment or a slow AI response."""
+async def verify_assignment(cur, actor, *, export_year_id=None):
+    """Lock the requested homeroom for exports. AI requires the original, still-current assignment."""
+    year_id = actor.year_id if export_year_id is None else export_year_id
     await cur.execute(
-        """SELECT 1 FROM teacher_yearly_assignments a
-        JOIN academic_years y ON y.year_id=a.year_id AND y.status='ACTIVE'
+        """SELECT a.year_id,a.grade,a.class AS class_no,a.position,y.status
+        FROM teacher_yearly_assignments a JOIN academic_years y ON y.year_id=a.year_id
         JOIN teachers t ON t.teachers_id=a.teacher_id AND COALESCE(t.is_deleted,0)=0
         WHERE t.uuid=%s AND a.teacher_id=%s AND a.year_id=%s AND a.is_active=TRUE
-          AND a.position IN ('정담임','부담임') AND a.grade=%s AND a.class=%s FOR SHARE""",
-        (actor.uuid, actor.teachers_id, actor.year_id, actor.grade, actor.class_no),
+          AND a.position IN ('정담임','부담임') AND a.grade IS NOT NULL AND a.class IS NOT NULL FOR SHARE""",
+        (actor.uuid, actor.teachers_id, year_id),
     )
-    if not await cur.fetchone():
+    assignment = await cur.fetchone()
+    if not assignment:
         raise AppException(ErrorCode.FORBIDDEN_CLASS_ACCESS)
+    status = assignment.pop("status")
+    if export_year_id is None and (
+        status != "ACTIVE" or assignment["grade"] != actor.grade or assignment["class_no"] != actor.class_no
+    ):
+        raise AppException(ErrorCode.FORBIDDEN_CLASS_ACCESS)
+    return actor.model_copy(update=assignment)
 
 
 async def school_year(cur, year=None, *, write=False):

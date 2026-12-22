@@ -27,7 +27,9 @@ MAX_BYTES = 2 * 1024 * 1024
 
 
 def parse_accounts(data, student):
-    if len(data) > MAX_BYTES or not data.startswith(b"PK\x03\x04"):
+    if len(data) > MAX_BYTES:
+        raise AppException(ErrorCode.FILE_TOO_LARGE, "명단 파일은 2 MiB 이하여야 합니다.", status_code=413)
+    if not data.startswith(b"PK\x03\x04"):
         raise AppException(ErrorCode.INVALID_FILE_TYPE)
     model = StudentRow if student else AccountRow
     required = {key for key, field in model.model_fields.items() if field.is_required()}

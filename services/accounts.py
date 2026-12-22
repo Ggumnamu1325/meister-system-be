@@ -16,24 +16,24 @@ async def graduates(cur, year, search, page):
     filters = (year, year, search or "")
     await cur.execute(
         """SELECT COUNT(*) AS total FROM students
-        WHERE enrollment_status='GRADUATED' AND COALESCE(is_deleted,0)=0 AND retention_until>=CURDATE()
-        AND (%s IS NULL OR YEAR(graduated_at)=%s) AND LOCATE(%s,name)>0""",
+        WHERE enrollment_status='GRADUATED' AND COALESCE(is_deleted,0)=0 AND retention_until IS NOT NULL
+        AND (%s IS NULL OR YEAR(graduated_at)=%s) AND LOCATE(%s,IF(retention_until<CURDATE(),'',name))>0""",
         filters,
     )
     total = (await cur.fetchone())["total"]
     await cur.execute(
-        """SELECT s.student_id,s.name,s.graduated_at,s.retention_until,
+        """SELECT s.student_id,IF(s.retention_until<CURDATE(),'***',s.name) AS name,s.graduated_at,s.retention_until,
+        s.retention_until<CURDATE() AS is_retention_expired,
         f.total_score AS final_score,IF(f.is_certified,'달성','미달성') AS cert_status
         FROM students s LEFT JOIN student_certification_snapshots f
-        ON f.student_id=s.student_id AND f.snapshot_type='GRADUATION_FINAL'
-        WHERE s.enrollment_status='GRADUATED' AND COALESCE(s.is_deleted,0)=0 AND s.retention_until>=CURDATE()
-        AND (%s IS NULL OR YEAR(s.graduated_at)=%s) AND LOCATE(%s,s.name)>0
+        ON f.student_id=s.student_id AND f.snapshot_type='GRADUATION_FINAL' AND s.retention_until>=CURDATE()
+        WHERE s.enrollment_status='GRADUATED' AND COALESCE(s.is_deleted,0)=0 AND s.retention_until IS NOT NULL
+        AND (%s IS NULL OR YEAR(s.graduated_at)=%s) AND LOCATE(%s,IF(s.retention_until<CURDATE(),'',s.name))>0
         ORDER BY s.graduated_at DESC,s.student_id LIMIT %s OFFSET %s""",
         (*filters, page.size, page.offset),
     )
     rows = await cur.fetchall()
     for row in rows:
-        row["is_retention_expired"] = False
         if row["final_score"] is not None:
             row["final_score"] = float(row["final_score"])
         else:

@@ -154,7 +154,12 @@ async def summary_report(
         year = await school_year(cur, body.year)
         rows = await school_stats.cohort(conn, cur, year, body.grade)
     info = school_stats.overview(body.year, rows)
-    data = {"year": body.year, "grade": body.grade, "report_markdown": advice.report(info, body.grade)}
+    data = {
+        "year": body.year,
+        "grade": body.grade,
+        "status": "COMPLETED",
+        "report_markdown": advice.report(info, body.grade),
+    }
     await advise(data, "report_markdown", "학교 인증 개선 제안", {k: v for k, v in info.items() if k != "area_stats"})
     return SrFormat.ok(data=data, message="학년도 총괄 보고서를 생성했습니다.")
 

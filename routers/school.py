@@ -4,14 +4,20 @@ from fastapi import APIRouter, Depends, Request
 
 from core.authorization import Actor, resolve_teacher_scope
 from core.database import get_redis
-from core.exceptions import AppException, ErrorCode
 from core.security import get_client_ip
 from schemas import school as views
 from schemas.common import SrFormat
 from schemas.school import Format, Grade, NeisSync, Recalculate
 from schemas.years import Year
 from services import neis, school_exports, school_stats
-from services.operations import operation, require_manager, require_school_staff, school_year, throttle
+from services.operations import (
+    operation,
+    require_manager,
+    require_school_staff,
+    school_year,
+    throttle,
+    verify_assignment,
+)
 
 router = APIRouter(prefix="/admin", tags=["Part D - Admin Ops & AI"])
 
@@ -63,9 +69,10 @@ async def export_record(
     await throttle(request, actor, redis)
     async with operation(actor, get_client_ip(request), "NEIS_EXPORT", "ACADEMIC_YEAR", year) as (conn, cur):
         target = await school_year(cur, year)
-        scope = await resolve_teacher_scope(actor, conn, requested_grade=grade, request=request)
-        if actor.role == "teacher" and actor.year_id != target["year_id"]:
-            raise AppException(ErrorCode.FORBIDDEN_CLASS_ACCESS)
+        scoped_actor = actor
+        if actor.role == "teacher":
+            scoped_actor = await verify_assignment(cur, actor, export_year_id=target["year_id"])
+        scope = await resolve_teacher_scope(scoped_actor, conn, requested_grade=grade, request=request)
         rows = await school_stats.cohort(conn, cur, target, scope["grade"], scope["class_no"])
         await school_exports.add_comments(cur, target["year_id"], scope["grade"], scope["class_no"], rows)
     data = await school_exports.export(actor, redis, year, grade, rows, neis=True)

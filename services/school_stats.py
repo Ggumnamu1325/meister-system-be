@@ -18,7 +18,7 @@ async def activity_batch(cur, year_id, students):
         FROM JSON_TABLE(%s,'$[*]' COLUMNS(sid INT PATH '$')) ids
         JOIN submissions b ON b.student_id=ids.sid JOIN evaluation_items i ON b.item_id=i.item_id
         JOIN certification_areas a ON a.area_id=i.area_id
-        WHERE COALESCE(b.activity_year_id,a.year_id)=%s AND COALESCE(b.is_deleted,0)=0 AND i.is_active=TRUE
+        WHERE COALESCE(b.activity_year_id,a.year_id)=%s AND COALESCE(b.is_deleted,0)=0
         ORDER BY b.submission_id""",
         args,
     )
@@ -123,6 +123,7 @@ def overview(year, rows):
 
 
 async def correct_scores(cur, year_id, grade, actor):
+    # Historical items count toward totals but deactivated rules must not rewrite prior approvals.
     await cur.execute(
         """SELECT b.submission_id,b.status_code,b.approval_stage,b.granted_score,i.max_score,
         r.grade,b.activity_date,m.is_closed

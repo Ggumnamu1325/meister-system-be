@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import Field
 
@@ -89,6 +89,7 @@ class Draft(Analysis):
 
 
 class Report(Analysis):
+    status: Literal["COMPLETED"]
     year: int
     grade: int | None
     report_markdown: str

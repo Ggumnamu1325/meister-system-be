@@ -44,7 +44,7 @@ async def load_annual_status(conn, student_id, year):
                       i.target_grade,i.max_count_per_year,i.max_score_per_grade,COALESCE(s.activity_year_id,a.year_id) AS activity_year_id
             FROM submissions s JOIN evaluation_items i ON i.item_id=s.item_id
             JOIN certification_areas a ON a.area_id=i.area_id
-            WHERE s.student_id=%s AND COALESCE(s.activity_year_id,a.year_id)=%s AND i.is_active=TRUE
+            WHERE s.student_id=%s AND COALESCE(s.activity_year_id,a.year_id)=%s
               AND COALESCE(s.is_deleted,FALSE)=FALSE""",
             (student_id, year_id),
         )

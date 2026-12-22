@@ -23,7 +23,12 @@ class NeisSync(StrictBaseModel):
     year: Year
     grade: Grade
     class_no: ClassNumber | None = None
-    roster_base64: str | None = Field(default=None, min_length=4, max_length=2000000)
+    roster_base64: str | None = Field(
+        default=None,
+        min_length=4,
+        max_length=2000000,
+        description="학교 제공 XLSX의 Base64 문자열. 생략하면 해당 학년도 서버 명렬을 사용하며 원본이 없으면 503을 반환합니다.",
+    )
 
 
 class SchoolInfo(StrictBaseModel):

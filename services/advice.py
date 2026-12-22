@@ -84,8 +84,8 @@ async def eligible_student(cur, student_id, year_id):
 
 async def draft(cur, sid, actor):
     await cur.execute(
-        """SELECT b.detail,b.numeric_value,b.achieved_value,b.activity_grade,b.activity_semester,
-        i.item_id,i.name,i.rule_config,i.scoring_type,i.max_score,a.name area_name,
+        """SELECT b.detail,b.numeric_value,b.achieved_value,COALESCE(b.activity_grade,r.grade) AS activity_grade,b.activity_semester,
+        i.item_id,i.name,i.rule_config,i.scoring_type,COALESCE(i.max_score,a.max_score) AS max_score,a.name area_name,
         (NULLIF(TRIM(b.file_path),'') IS NOT NULL OR NULLIF(TRIM(b.link_url),'') IS NOT NULL OR NOT i.requires_evidence) evidence
         FROM submissions b JOIN evaluation_items i ON i.item_id=b.item_id
         JOIN certification_areas a ON a.area_id=i.area_id
@@ -95,7 +95,7 @@ async def draft(cur, sid, actor):
         JOIN teacher_yearly_assignments t ON t.year_id=r.year_id AND t.grade=r.grade AND t.class=r.class
             AND t.is_active=TRUE AND t.position IN ('정담임','부담임')
         WHERE b.submission_id=%s AND t.teacher_id=%s AND (s.retention_until IS NULL OR s.retention_until>=CURDATE())
-        AND COALESCE(b.is_deleted,0)=0 AND i.is_active=TRUE FOR SHARE""",
+        AND COALESCE(b.is_deleted,0)=0 FOR SHARE""",
         (sid, actor.teachers_id),
     )
     sub = await cur.fetchone()

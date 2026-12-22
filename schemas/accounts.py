@@ -45,6 +45,7 @@ def upload_schema(student):
     if student:
         fields["target_year"] = TypeAdapter(Year).json_schema()
     return {
+        "responses": {"413": {"description": "명단 파일 2 MiB 또는 multipart 요청 본문 한도 초과"}},
         "requestBody": {
             "required": True,
             "content": {
