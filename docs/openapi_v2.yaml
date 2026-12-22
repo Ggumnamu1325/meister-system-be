@@ -6318,7 +6318,7 @@ paths:
     post:
       tags: *id005
       summary: 이의신청 심사 처리
-      description: 해당 학생의 정담임/부담임 또는 관리자가 이의신청 건을 심사하여 인용(승인, 점수 부여) 또는 기각(반려 유지)을 결정합니다.
+      description: 해당 학생의 정담임/부담임 또는 관리자가 이의신청 건을 심사하여 인용(승인, 점수 부여) 또는 기각(이의신청 직전 상태·점수 복원)을 결정합니다.
       parameters:
       - $ref: '#/components/parameters/SubmissionIdPath'
       requestBody:
@@ -6331,14 +6331,14 @@ paths:
                 decision:
                   type: string
                   enum:
-                  - APPROVE
-                  - REJECT
-                  example: APPROVE
-                grantedScore:
+                  - ACCEPTED
+                  - REJECTED
+                  example: ACCEPTED
+                final_score:
                   type: number
                   nullable: true
                   example: 50.0
-                comment:
+                review_comment:
                   type: string
                   example: 위원회 재심의 결과 인용 결정
                 version:
@@ -6346,6 +6346,7 @@ paths:
                   example: 1
               required:
               - decision
+              - review_comment
               - version
       responses:
         '200':

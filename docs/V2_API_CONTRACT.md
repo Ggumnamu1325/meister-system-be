@@ -2065,6 +2065,8 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
 ### [SUB-10] 이의신청 심사 처리
 - **Method & Path**: `POST /api/v2/submissions/{submission_id}/appeal/review`
 - **인가(RBAC)**: 해당 학생의 `정담임` / `부담임`, 관리자(`admin`)
+- 기각하면 APPEAL 로그의 이전 상태와 점수를 복원합니다. 이력이 없거나 올바르지 않으면 409로 차단합니다.
+- 기존 OpenAPI 요청의 APPROVE/REJECT, grantedScore, comment도 호환합니다.
 - **Path Parameters**:
   - `submission_id`: int (이의신청 심사 대상 제출물 ID)
 - **Request Body JSON Schema**:
