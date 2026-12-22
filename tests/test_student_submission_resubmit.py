@@ -61,3 +61,44 @@ async def test_audit_failure_rolls_back(monkeypatch):
         await run(conn)
     conn.rollback.assert_awaited_once()
     conn.commit.assert_not_awaited()
+
+
+async def test_uploaded_file_is_cleaned_up_if_audit_fails(monkeypatch):
+    from io import BytesIO
+
+    from starlette.datastructures import UploadFile
+
+    conn, _ = database()
+    saved = {"file_path": "/uploads/submissions/new.pdf", "original_filename": "new.pdf"}
+    monkeypatch.setattr(route, "save_plan_attachment", AsyncMock(return_value=saved))
+    cleanup = AsyncMock()
+    monkeypatch.setattr(route, "discard_plan_attachment", cleanup)
+    monkeypatch.setattr(route, "record_audit_log", AsyncMock(side_effect=RuntimeError("audit failed")))
+    actor = Actor(uuid="student", id="student", name="학생", role="student", role_code=0, student_id=12)
+    request = Request({"type": "http", "headers": [], "client": ("127.0.0.1", 1234)})
+    with pytest.raises(RuntimeError):
+        await route.resubmit(route.ResubmitRequest(version=1), request, 20, actor, conn, None,
+                             uploaded_file=UploadFile(filename="new.pdf", file=BytesIO(b"PDF")))
+    conn.rollback.assert_awaited_once()
+    cleanup.assert_awaited_once()
+
+
+async def test_uploaded_file_is_retained_after_commit(monkeypatch):
+    from io import BytesIO
+
+    from starlette.datastructures import UploadFile
+
+    conn, cur = database()
+    saved = {"file_path": "/uploads/submissions/new.pdf", "original_filename": "new.pdf"}
+    monkeypatch.setattr(route, "save_plan_attachment", AsyncMock(return_value=saved))
+    cleanup = AsyncMock()
+    monkeypatch.setattr(route, "discard_plan_attachment", cleanup)
+    actor = Actor(uuid="student", id="student", name="학생", role="student", role_code=0, student_id=12)
+    request = Request({"type": "http", "headers": [], "client": ("127.0.0.1", 1234)})
+    await route.resubmit(route.ResubmitRequest(version=1), request, 20, actor, conn, None,
+                         uploaded_file=UploadFile(filename="new.pdf", file=BytesIO(b"PDF")))
+    update_args = cur.execute.await_args_list[3].args[1]
+    assert update_args[1] == saved["file_path"]
+    assert update_args[3] == saved["original_filename"]
+    conn.commit.assert_awaited_once()
+    cleanup.assert_not_awaited()

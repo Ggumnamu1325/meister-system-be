@@ -3,7 +3,8 @@ from typing import Any
 
 from asyncmy.cursors import DictCursor
 from fastapi import APIRouter, Depends, Path, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
+from starlette.datastructures import UploadFile
 
 from core.audit import record_audit_log
 from core.authorization import Actor, authorize_file_ownership, require_roles
@@ -13,6 +14,7 @@ from core.exceptions import AppException, ErrorCode
 from core.optimistic_lock import assert_optimistic_lock
 from core.security import check_rate_limit, get_client_ip
 from schemas.common import KST, SrFormat
+from services.volunteer_uploads import discard_plan_attachment, save_plan_attachment
 
 router = APIRouter(tags=["Part B - Submissions"])
 
@@ -33,7 +35,6 @@ class ResubmitView(BaseModel):
     updated_at: datetime
 
 
-@router.post("/submissions/{submission_id}/resubmit")
 async def resubmit(
     body: ResubmitRequest,
     request: Request,
@@ -41,13 +42,28 @@ async def resubmit(
     actor: Actor = Depends(require_roles("student")),
     conn: Any = Depends(get_db),
     redis: StrictRedisWrapper = Depends(get_redis),
+    *, uploaded_file: UploadFile | None = None,
 ) -> SrFormat[ResubmitView]:
     await check_rate_limit(redis, f"rl:submission-resubmit:{actor.uuid}", limit=30, window_seconds=60)
     if actor.student_id is None:
         raise AppException(ErrorCode.FORBIDDEN)
     if body.file_path:
         await authorize_file_ownership(actor, body.file_path, conn, request=request)
-    await conn.autocommit(False)
+    saved = None
+    committed = False
+    try:
+        if uploaded_file and uploaded_file.filename:
+            saved = await save_plan_attachment(uploaded_file, actor, redis, category="submissions")
+        await conn.autocommit(False)
+        result = await _resubmit_transaction(body, request, submission_id, actor, conn, saved)
+        committed = True
+        return result
+    finally:
+        if saved and not committed:
+            await discard_plan_attachment(saved, actor, redis)
+
+
+async def _resubmit_transaction(body, request, submission_id, actor, conn, saved):
     try:
         async with conn.cursor(cursor=DictCursor) as cur:
             await cur.execute(
@@ -99,7 +115,9 @@ async def resubmit(
                 status_code=1,approval_stage='SUBMITTED',granted_score=0,version=version+1
                 WHERE submission_id=%s AND version=%s AND status_code IN (4,5)
                 AND approval_stage='REJECTED' AND COALESCE(is_deleted,FALSE)=FALSE""",
-                (body.content, body.file_path, body.file_path, body.original_filename, submission_id, body.version),
+                (body.content, saved["file_path"] if saved else body.file_path,
+                 saved["file_path"] if saved else body.file_path,
+                 saved["original_filename"] if saved else body.original_filename, submission_id, body.version),
             )
             await assert_optimistic_lock(conn, "submissions", "submission_id", submission_id, body.version, cur.rowcount)
             await cur.execute(
@@ -120,3 +138,34 @@ async def resubmit(
         await restore_autocommit_or_close(conn)
     return SrFormat.ok(data=ResubmitView(submission_id=submission_id, version=body.version + 1,
                                          updated_at=datetime.now(KST)), message="증빙이 성공적으로 보완 재제출되었습니다.")
+
+
+@router.post("/submissions/{submission_id}/resubmit", response_model=SrFormat[ResubmitView])
+async def resubmit_endpoint(
+    request: Request,
+    submission_id: int = Path(ge=1, le=2147483647),
+    actor: Actor = Depends(require_roles("student")),
+    conn: Any = Depends(get_db),
+    redis: StrictRedisWrapper = Depends(get_redis),
+) -> SrFormat[ResubmitView]:
+    content_type = request.headers.get("content-type", "").split(";", 1)[0].lower()
+    file = None
+    try:
+        if content_type == "application/json":
+            body = ResubmitRequest.model_validate(await request.json())
+        elif content_type == "multipart/form-data":
+            form = await request.form()
+            if any(form.get(field) is not None for field in ("detail", "activity_date", "link_url")):
+                raise ValueError("현재 지원하지 않는 수정 필드입니다.")
+            file = form.get("file")
+            if file is not None and not isinstance(file, UploadFile):
+                raise ValueError("파일 형식이 올바르지 않습니다.")
+            body = ResubmitRequest.model_validate({
+                "version": form.get("version"),
+                "content": form.get("description") or form.get("content"),
+            })
+        else:
+            raise ValueError("지원하지 않는 요청 형식입니다.")
+    except (ValueError, ValidationError) as exc:
+        raise AppException(ErrorCode.VALIDATION_ERROR, "재제출 입력값을 확인하세요.") from exc
+    return await resubmit(body, request, submission_id, actor, conn, redis, uploaded_file=file)
