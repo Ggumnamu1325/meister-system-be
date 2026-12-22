@@ -2012,15 +2012,18 @@ components:
     TeacherDashboardStats:
       type: object
       properties:
-        unreviewed_submissions_count:
+        academic_year:
+          type: integer
+        pending_submissions_count:
           type: integer
           example: 7
         appeals_count:
           type: integer
           example: 1
-        pending_volunteer_count:
+        pending_volunteer_plans_count:
           type: integer
-          example: 4
+        pending_volunteer_records_count:
+          type: integer
         threshold_alert_students_count:
           type: integer
           example: 2
@@ -2028,10 +2031,13 @@ components:
           type: number
           example: 68.5
       required:
-      - unreviewed_submissions_count
+      - academic_year
+      - pending_submissions_count
       - appeals_count
-      - pending_volunteer_count
+      - pending_volunteer_plans_count
+      - pending_volunteer_records_count
       - threshold_alert_students_count
+      - class_achievement_rate
     MonthlyEvaluationStatus:
       type: object
       properties:

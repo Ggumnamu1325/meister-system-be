@@ -55,7 +55,6 @@ async def dashboard_metrics(conn, ay, scope):
         alerts += threshold is not None and max(0.0, -status["net_point_total"]) >= threshold
     return {
         "academic_year": ay["year"], **counts,
-        "pending_volunteer_count": counts["pending_volunteer_plans_count"] + counts["pending_volunteer_records_count"],
         "threshold_alert_students_count": alerts,
         "class_achievement_rate": round_decimal(100 * achieved / len(roster), 1) if roster else 0.0,
     }

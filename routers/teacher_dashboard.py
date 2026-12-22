@@ -21,7 +21,6 @@ class DashboardMetrics(BaseModel):
     appeals_count: int = 0
     pending_volunteer_plans_count: int = 0
     pending_volunteer_records_count: int = 0
-    pending_volunteer_count: int = 0
     threshold_alert_students_count: int = 0
     class_achievement_rate: float = 0.0
 

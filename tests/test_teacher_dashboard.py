@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock, MagicMock
 from services import teacher_dashboard as service
 
 
-async def test_metrics_combine_volunteer_counts_and_use_configured_alert_threshold(monkeypatch):
+async def test_metrics_keep_volunteer_counts_separate_and_use_configured_alert_threshold(monkeypatch):
     conn, cur = MagicMock(), AsyncMock()
     conn.cursor.return_value.__aenter__.return_value = cur
     cur.fetchall.return_value = [
@@ -17,5 +17,7 @@ async def test_metrics_combine_volunteer_counts_and_use_configured_alert_thresho
         {"cert_status": "달성", "net_point_total": -10}, {"cert_status": "미달성", "net_point_total": -9},
     ]))
     result = await service.dashboard_metrics(conn, {"year": 2026, "year_id": 1}, {"grade": 2, "class_no": 1})
-    assert (result["pending_volunteer_count"], result["threshold_alert_students_count"]) == (6, 1)
+    assert result["pending_volunteer_plans_count"] == 2
+    assert result["pending_volunteer_records_count"] == 4
+    assert result["threshold_alert_students_count"] == 1
     assert result["class_achievement_rate"] == 50
