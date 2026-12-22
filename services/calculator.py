@@ -1134,7 +1134,7 @@ async def copy_criteria_from_year(
 
             await cur.execute(
                 """
-                SELECT area_id, grade, name, ratio_pct, max_score, display_order
+                SELECT area_id, grade, name, ratio_pct, max_score, display_order, description
                 FROM certification_areas
                 WHERE year_id = %s
                 ORDER BY display_order ASC, area_id ASC
@@ -1188,8 +1188,8 @@ async def copy_criteria_from_year(
             for area in src_areas:
                 await cur.execute(
                     """
-                    INSERT INTO certification_areas (year_id, grade, name, ratio_pct, max_score, display_order)
-                    VALUES (%s, %s, %s, %s, %s, %s)
+                    INSERT INTO certification_areas (year_id, grade, name, ratio_pct, max_score, display_order, description)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s)
                     """,
                     (
                         tgt_year_id,
@@ -1198,6 +1198,7 @@ async def copy_criteria_from_year(
                         area["ratio_pct"],
                         area["max_score"],
                         area["display_order"],
+                        area.get("description"),
                     ),
                 )
                 area_map[int(area["area_id"])] = int(cur.lastrowid)
