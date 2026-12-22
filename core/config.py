@@ -30,6 +30,7 @@ _ALLOWED_JWT_ALGORITHMS = frozenset({"HS256", "HS384", "HS512"})
 _LOCAL_CORS_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
 _ALLOWED_PROD_EMAIL_PROVIDERS = frozenset({"smtp", "brevo"})
 _ALLOWED_SMTP_TLS_MODES = frozenset({"auto", "starttls", "ssl", "none"})
+_ALLOWED_DB_SSL_MODES = frozenset({"disabled", "preferred", "required", "verify_ca", "verify_identity"})
 
 
 def _parse_bool(raw: str | None, default: bool = False) -> bool:
@@ -101,6 +102,8 @@ class Settings(BaseModel):
     DATABASE_CHARSET: str = "utf8mb4"
     DATABASE_POOL_MIN: int = 2
     DATABASE_POOL_MAX: int = 15
+    DATABASE_SSL_MODE: str = "disabled"
+    DATABASE_SSL_CA: str = ""
 
     # Redis 7
     REDIS_URL: str = "redis://localhost:6379/0"
@@ -115,6 +118,9 @@ class Settings(BaseModel):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 240
     REFRESH_TOKEN_EXPIRE_DAYS: int = 14
     PURPOSE_TOKEN_EXPIRE_MINUTES: int = 10
+    SESSION_IDLE_TIMEOUT_MINUTES: int = 30
+    ADMIN_ALLOWED_IPS: list[str] = Field(default_factory=list)
+    AUDIT_HMAC_KEY: str = ""
     ADMIN_REGISTRATION_CODE: str = ""
 
     # Email / OTP
@@ -149,8 +155,31 @@ class Settings(BaseModel):
                 f"(허용: {', '.join(sorted(_ALLOWED_JWT_ALGORITHMS))})."
             )
 
+        db_ssl_mode = (self.DATABASE_SSL_MODE or "disabled").strip().lower()
+        if db_ssl_mode not in _ALLOWED_DB_SSL_MODES:
+            raise RuntimeError(
+                f"[FATAL] 허용되지 않은 DATABASE_SSL_MODE 설정입니다: {self.DATABASE_SSL_MODE!r} "
+                f"(허용: {', '.join(sorted(_ALLOWED_DB_SSL_MODES))})."
+            )
+        if db_ssl_mode in {"verify_ca", "verify_identity"} and not (self.DATABASE_SSL_CA or "").strip():
+            raise RuntimeError(
+                f"[FATAL] DATABASE_SSL_MODE={db_ssl_mode!r} 사용 시 DATABASE_SSL_CA 경로가 필수입니다."
+            )
+
         if not self.is_production:
             return
+
+        if self.SESSION_IDLE_TIMEOUT_MINUTES <= 0:
+            raise RuntimeError(
+                "[FATAL] 프로덕션 환경에서는 SESSION_IDLE_TIMEOUT_MINUTES가 1 이상이어야 합니다 "
+                "(개인정보의 안전성 확보조치 기준 제6조 제4항 유휴 접속 차단)."
+            )
+
+        audit_hmac_key = (self.AUDIT_HMAC_KEY or "").strip()
+        if audit_hmac_key and (len(audit_hmac_key) < 32 or _has_blocked_prefix(audit_hmac_key)):
+            raise RuntimeError(
+                "[FATAL] 프로덕션 환경에서 AUDIT_HMAC_KEY 설정 시 32자 이상의 안전한 키가 필수입니다."
+            )
 
         jwt_key = (self.JWT_SECRET_KEY or "").strip()
         if not jwt_key or jwt_key == _DEV_FALLBACK_JWT_SECRET or len(jwt_key) < 32 or _has_blocked_prefix(jwt_key):
@@ -245,6 +274,8 @@ def load_settings(env: Mapping[str, str] | None = None, *, validate: bool = True
         DATABASE_CHARSET=(source.get("DATABASE_CHARSET") or "utf8mb4").strip(),
         DATABASE_POOL_MIN=_parse_int(source.get("DATABASE_POOL_MIN"), 2),
         DATABASE_POOL_MAX=_parse_int(source.get("DATABASE_POOL_MAX"), 15),
+        DATABASE_SSL_MODE=(source.get("DATABASE_SSL_MODE") or "disabled").strip().lower(),
+        DATABASE_SSL_CA=(source.get("DATABASE_SSL_CA") or "").strip(),
         REDIS_URL=(source.get("REDIS_URL") or "redis://localhost:6379/0").strip(),
         REDIS_PASSWORD=source.get("REDIS_PASSWORD") or "",
         REDIS_POOL_MAX=_parse_int(source.get("REDIS_POOL_MAX"), 25),
@@ -255,6 +286,9 @@ def load_settings(env: Mapping[str, str] | None = None, *, validate: bool = True
         ACCESS_TOKEN_EXPIRE_MINUTES=_parse_int(source.get("ACCESS_TOKEN_EXPIRE_MINUTES"), 240),
         REFRESH_TOKEN_EXPIRE_DAYS=_parse_int(source.get("REFRESH_TOKEN_EXPIRE_DAYS"), 14),
         PURPOSE_TOKEN_EXPIRE_MINUTES=_parse_int(source.get("PURPOSE_TOKEN_EXPIRE_MINUTES"), 10),
+        SESSION_IDLE_TIMEOUT_MINUTES=_parse_int(source.get("SESSION_IDLE_TIMEOUT_MINUTES"), 30),
+        ADMIN_ALLOWED_IPS=_parse_csv(source.get("ADMIN_ALLOWED_IPS"), []),
+        AUDIT_HMAC_KEY=(source.get("AUDIT_HMAC_KEY") or "").strip(),
         ADMIN_REGISTRATION_CODE=(source.get("ADMIN_REGISTRATION_CODE") or "").strip(),
         EMAIL_PROVIDER=(source.get("EMAIL_PROVIDER") or "console").strip().lower(),
         SMTP_HOST=(source.get("SMTP_HOST") or "smtp.gmail.com").strip(),

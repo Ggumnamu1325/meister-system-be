@@ -15,6 +15,7 @@ import re
 import secrets
 import time
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Any
@@ -62,27 +63,79 @@ def sha256_hex(raw_value: str) -> str:
     return hashlib.sha256(raw_value.encode("utf-8")).hexdigest()
 
 
-def validate_password_complexity(password: str) -> bool:
+_REPEATED_CHAR_RE = re.compile(r"(.)\1{3,}", re.IGNORECASE)
+
+
+def _has_sequential_run(password: str, run_length: int = 4) -> bool:
+    """4자 이상 연속 오름차순/내림차순 영문 또는 숫자 시퀀스 포함 여부를 검사합니다."""
+    lowered = password.lower()
+    if len(lowered) < run_length:
+        return False
+    for idx in range(len(lowered) - run_length + 1):
+        window = lowered[idx : idx + run_length]
+        if not (window.isdigit() or (window.isascii() and window.isalpha())):
+            continue
+        diffs = [ord(window[i + 1]) - ord(window[i]) for i in range(run_length - 1)]
+        if all(d == 1 for d in diffs) or all(d == -1 for d in diffs):
+            return True
+    return False
+
+
+def validate_password_complexity(
+    password: str,
+    *,
+    username: str | None = None,
+    email: str | None = None,
+) -> bool:
     """
-    비밀번호 복잡도 검증:
-    - 최소 8자 이상, UTF-8 최대 72바이트 이하
-    - 영문자([A-Za-z]), 숫자([0-9]), 특수문자 3종 조합 필수
+    비밀번호 복잡도 검증 (개인정보의 안전성 확보조치 기준 제5조):
+    - UTF-8 최대 72바이트 이하
+    - 영문자([A-Za-z]), 숫자([0-9]), 특수문자 중:
+      - 3종 이상 조합: 최소 8자 이상
+      - 2종 조합: 최소 10자 이상
+    - 동일 문자 4회 이상 연속 반복, 4자 이상 연속 영문/숫자 시퀀스 차단
+    - 계정 ID 또는 이메일 로컬파트(3자 이상) 포함 차단
     """
     if not password or not isinstance(password, str):
         return False
     pw_bytes = password.encode("utf-8")
-    if len(password) < 8 or len(pw_bytes) > BCRYPT_MAX_BYTES:
+    if len(pw_bytes) > BCRYPT_MAX_BYTES:
         return False
 
     has_letter = bool(re.search(r"[A-Za-z]", password))
     has_digit = bool(re.search(r"[0-9]", password))
     has_special = any(not ch.isalnum() and not ch.isspace() for ch in password)
-    return has_letter and has_digit and has_special
+    char_types = int(has_letter) + int(has_digit) + int(has_special)
+
+    if not ((char_types >= 3 and len(password) >= 8) or (char_types >= 2 and len(password) >= 10)):
+        return False
+
+    if _REPEATED_CHAR_RE.search(password):
+        return False
+    if _has_sequential_run(password, run_length=4):
+        return False
+
+    pw_lower = password.lower()
+    if username:
+        user_token = username.strip().lower()
+        if len(user_token) >= 3 and user_token in pw_lower:
+            return False
+    if email and "@" in email:
+        local_token = email.split("@", 1)[0].strip().lower()
+        if len(local_token) >= 3 and local_token in pw_lower:
+            return False
+
+    return True
 
 
-def ensure_password_complexity(password: str) -> None:
+def ensure_password_complexity(
+    password: str,
+    *,
+    username: str | None = None,
+    email: str | None = None,
+) -> None:
     """비밀번호 복잡도 미충족 시 `400 INVALID_PASSWORD_FORMAT`을 발생시킵니다."""
-    if not validate_password_complexity(password):
+    if not validate_password_complexity(password, username=username, email=email):
         raise AppException(ErrorCode.INVALID_PASSWORD_FORMAT)
 
 
@@ -474,19 +527,24 @@ async def create_download_ticket(
     role: str,
     file_path: str,
     ttl_seconds: int = 60,
+    *,
+    actor_id: str | None = None,
+    reason: str | None = None,
 ) -> str:
     """60초 TTL의 1회용 다운로드 티켓을 Redis에 발급합니다 (Fail-Closed)."""
     ticket_id = secrets.token_urlsafe(32)
     normalized_path = _normalize_rel_file_path(file_path)
-    payload = json.dumps(
-        {
-            "uuid": user_uuid,
-            "role": str(role),
-            "file_path": normalized_path,
-            "created_at": datetime.now(UTC).isoformat(),
-        },
-        ensure_ascii=False,
-    )
+    payload_dict: dict[str, Any] = {
+        "uuid": user_uuid,
+        "role": str(role),
+        "file_path": normalized_path,
+        "created_at": datetime.now(UTC).isoformat(),
+    }
+    if actor_id is not None:
+        payload_dict["actor_id"] = str(actor_id)
+    if reason is not None:
+        payload_dict["reason"] = str(reason).strip()[:200]
+    payload = json.dumps(payload_dict, ensure_ascii=False)
     await redis.setex(f"download_ticket:{ticket_id}", ttl_seconds, payload)
     return ticket_id
 
@@ -525,6 +583,8 @@ async def consume_download_ticket(
         "uuid": data.get("uuid"),
         "role": data.get("role"),
         "file_path": data.get("file_path"),
+        "actor_id": data.get("actor_id"),
+        "reason": data.get("reason"),
     }
 
 
@@ -591,6 +651,16 @@ async def consume_one_time_key(redis: Any, key: str) -> str | None:
     if raw is None:
         return None
     return raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
+
+
+async def touch_session_activity(redis: Any, jti: str, ttl_seconds: int) -> None:
+    """유휴 세션 타임아웃 슬라이딩 윈도우용 최종 활동 시각을 Redis에 갱신합니다."""
+    if jti and ttl_seconds > 0:
+        await redis.setex(
+            f"session_last_active:{jti}",
+            int(ttl_seconds),
+            str(_current_timestamp_float()),
+        )
 
 
 async def blacklist_token(redis: Any, jti: str, ttl_seconds: int) -> None:
@@ -661,6 +731,53 @@ def _is_cloudflare_ip(ip_str: str | None) -> bool:
     if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
         ip_obj = ip_obj.ipv4_mapped
     return any(ip_obj in net for net in _CLOUDFLARE_NETWORKS)
+
+
+def is_ip_in_allowlist(ip_str: str | None, allowlist: Sequence[str]) -> bool:
+    """IP 주소(IPv4/IPv6/IPv4-mapped IPv6)가 허용 목록(단일 IP 또는 CIDR)에 포함되는지 판별합니다."""
+    if not ip_str or not allowlist:
+        return False
+    ip_clean = ip_str.strip()
+    if not ip_clean:
+        return False
+
+    try:
+        ip_obj = ipaddress.ip_address(ip_clean)
+    except ValueError:
+        return False
+
+    ip_v4_mapped = (
+        ip_obj.ipv4_mapped
+        if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None
+        else None
+    )
+
+    for raw_entry in allowlist:
+        entry = (raw_entry or "").strip()
+        if not entry:
+            continue
+        if "/" in entry:
+            try:
+                network = ipaddress.ip_network(entry, strict=False)
+                if ip_obj in network or (ip_v4_mapped is not None and ip_v4_mapped in network):
+                    return True
+            except ValueError:
+                continue
+        else:
+            try:
+                entry_ip = ipaddress.ip_address(entry)
+                if ip_obj == entry_ip or (ip_v4_mapped is not None and ip_v4_mapped == entry_ip):
+                    return True
+                if (
+                    isinstance(entry_ip, ipaddress.IPv6Address)
+                    and entry_ip.ipv4_mapped is not None
+                    and ip_obj == entry_ip.ipv4_mapped
+                ):
+                    return True
+            except ValueError:
+                continue
+
+    return False
 
 
 def is_trusted_proxy(ip_str: str | None) -> bool:

@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile, 
 from fastapi.responses import StreamingResponse
 from fastapi.routing import APIRoute
 
-from core.audit import record_audit_log
+from core.audit import AuditAction, record_audit_log
 from core.authorization import Actor, authorize_file_ownership, get_current_user, http_bearer
 from core.circuit_breaker import StrictRedisWrapper
 from core.database import get_db, get_redis
@@ -166,6 +166,17 @@ async def issue_upload_ticket(
         role=actor.role,
         file_path=clean_rel,
         ttl_seconds=60,
+        actor_id=actor.id,
+        reason=req.reason,
+    )
+    await record_audit_log(
+        conn,
+        actor=actor,
+        action_type=AuditAction.FILE_DOWNLOAD_TICKET,
+        target_type="uploads",
+        target_id=clean_rel,
+        ip_address=get_client_ip(request),
+        details={"reason": req.reason},
     )
     return SrFormat.ok(
         data=UploadTicketResponse(
@@ -182,9 +193,24 @@ async def download_with_ticket(
     file_path: str,
     request: Request,
     ticket: str = Query(..., min_length=1, description="60초 일회용 다운로드 티켓"),
+    conn: Any = Depends(get_db),
     redis: StrictRedisWrapper = Depends(get_redis),
 ) -> StreamingResponse:
     """[STOR-03] IP Rate Limit + Redis Lua 원자적 1회 소비 티켓 검증 후 파일 스트리밍 다운로드."""
-    await check_rate_limit(redis, f"rl:upload_download:{get_client_ip(request)}", limit=120, window_seconds=60)
-    await consume_download_ticket(redis, ticket, file_path)
+    client_ip = get_client_ip(request)
+    await check_rate_limit(redis, f"rl:upload_download:{client_ip}", limit=120, window_seconds=60)
+    ticket_data = await consume_download_ticket(redis, ticket, file_path)
+    await record_audit_log(
+        conn,
+        actor={
+            "uuid": ticket_data.get("uuid"),
+            "id": ticket_data.get("actor_id"),
+            "role": ticket_data.get("role") or "system",
+        },
+        action_type=AuditAction.FILE_DOWNLOAD,
+        target_type="uploads",
+        target_id=ticket_data.get("file_path") or file_path,
+        ip_address=client_ip,
+        details={"reason": ticket_data.get("reason")},
+    )
     return open_download_stream(file_path)

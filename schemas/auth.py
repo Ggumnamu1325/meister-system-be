@@ -100,6 +100,11 @@ class UploadTicketRequest(StrictBaseModel):
     """[STOR-02] 60초 일회용 다운로드 티켓 발급 요청."""
 
     file_path: str = Field(..., min_length=1, max_length=500, description="다운로드 대상 스토리지 상대 경로")
+    reason: str | None = Field(
+        default=None,
+        max_length=200,
+        description="다운로드 사유 (개인정보의 안전성 확보조치 기준 제8조 제2항)",
+    )
 
 
 class StorageGcRequest(StrictBaseModel):

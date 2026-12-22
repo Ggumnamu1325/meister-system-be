@@ -629,3 +629,56 @@ async def safe_http_request(
             follow_redirects=False,
             **kwargs,
         )
+
+
+# ==============================================================================
+# 4. 개인정보 표시 제한 마스킹 유틸리티 (개인정보의 안전성 확보조치 기준 제13조)
+# ==============================================================================
+
+
+def mask_name(name: str | None) -> str:
+    """성명 마스킹 (2자: '홍*', 3자: '홍*동', 4자 이상: 첫/끝 글자 외 '*')."""
+    if not name:
+        return ""
+    cleaned = name.strip()
+    length = len(cleaned)
+    if length == 0:
+        return ""
+    if length == 1:
+        return "*"
+    if length == 2:
+        return f"{cleaned[0]}*"
+    return f"{cleaned[0]}{'*' * (length - 2)}{cleaned[-1]}"
+
+
+def mask_login_id(login_id: str | None) -> str:
+    """로그인 ID 마스킹 (앞 최대 2자 노출, 나머지 '*')."""
+    if not login_id:
+        return ""
+    cleaned = login_id.strip()
+    length = len(cleaned)
+    if length == 0:
+        return ""
+    if length <= 2:
+        return f"{cleaned[0]}{'*' * (length - 1)}"
+    return f"{cleaned[:2]}{'*' * (length - 2)}"
+
+
+def mask_ip_address(ip_str: str | None) -> str:
+    """접속 IP 마스킹 (IPv4 뒤 2옥텟 '*.*', IPv6 뒤 그룹 '*')."""
+    if not ip_str:
+        return ""
+    cleaned = ip_str.strip()
+    if not cleaned:
+        return ""
+    try:
+        ip_obj = ipaddress.ip_address(cleaned)
+    except ValueError:
+        return "***"
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        ip_obj = ip_obj.ipv4_mapped
+    if isinstance(ip_obj, ipaddress.IPv4Address):
+        octets = str(ip_obj).split(".")
+        return f"{octets[0]}.{octets[1]}.*.*"
+    groups = ip_obj.exploded.split(":")
+    return ":".join(groups[:4] + ["****"] * 4)

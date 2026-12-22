@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import ssl
 from collections.abc import AsyncGenerator
 from typing import Any
 from urllib.parse import urlparse
@@ -30,6 +31,31 @@ redis_pool: aioredis.ConnectionPool | None = None
 redis_client: aioredis.Redis | None = None
 
 
+def _build_db_ssl_context(cfg: Any) -> ssl.SSLContext | None:
+    """DATABASE_SSL_MODE/DATABASE_SSL_CA 설정에 따라 MySQL 전송구간 TLS 컨텍스트를 생성합니다."""
+    mode = (getattr(cfg, "DATABASE_SSL_MODE", "disabled") or "disabled").strip().lower()
+    if mode == "disabled":
+        return None
+    ca_path = (getattr(cfg, "DATABASE_SSL_CA", "") or "").strip()
+    if mode in ("preferred", "required"):
+        ctx = ssl.create_default_context(cafile=ca_path) if ca_path else ssl.create_default_context()
+        if not ca_path:
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+        return ctx
+    if mode == "verify_ca":
+        ctx = ssl.create_default_context(cafile=ca_path)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_REQUIRED
+        return ctx
+    if mode == "verify_identity":
+        ctx = ssl.create_default_context(cafile=ca_path)
+        ctx.check_hostname = True
+        ctx.verify_mode = ssl.CERT_REQUIRED
+        return ctx
+    raise RuntimeError(f"[FATAL] 지원하지 않는 DATABASE_SSL_MODE: {mode!r}")
+
+
 async def init_db_pool() -> Any:
     """MySQL 8.0 asyncmy 비동기 커넥션 풀을 초기화합니다."""
     global pool
@@ -39,19 +65,24 @@ async def init_db_pool() -> Any:
     cfg = get_settings()
     cfg.validate_production_secrets()
 
-    pool = await asyncmy.create_pool(
-        host=cfg.DATABASE_HOST,
-        port=cfg.DATABASE_PORT,
-        user=cfg.DATABASE_USER,
-        password=cfg.DATABASE_PASSWORD,
-        database=cfg.DATABASE_NAME,
-        charset=cfg.DATABASE_CHARSET,
-        autocommit=True,
-        minsize=cfg.DATABASE_POOL_MIN,
-        maxsize=cfg.DATABASE_POOL_MAX,
-        pool_recycle=1800,
-        init_command="SET SESSION transaction_isolation = 'READ-COMMITTED', time_zone = '+00:00'",
-    )
+    pool_kwargs: dict[str, Any] = {
+        "host": cfg.DATABASE_HOST,
+        "port": cfg.DATABASE_PORT,
+        "user": cfg.DATABASE_USER,
+        "password": cfg.DATABASE_PASSWORD,
+        "database": cfg.DATABASE_NAME,
+        "charset": cfg.DATABASE_CHARSET,
+        "autocommit": True,
+        "minsize": cfg.DATABASE_POOL_MIN,
+        "maxsize": cfg.DATABASE_POOL_MAX,
+        "pool_recycle": 1800,
+        "init_command": "SET SESSION transaction_isolation = 'READ-COMMITTED', time_zone = '+00:00'",
+    }
+    ssl_ctx = _build_db_ssl_context(cfg)
+    if ssl_ctx is not None:
+        pool_kwargs["ssl"] = ssl_ctx
+
+    pool = await asyncmy.create_pool(**pool_kwargs)
     return pool
 
 

@@ -4,11 +4,14 @@ core/audit.py - 민감키 자동 마스킹 기반 시스템 종합 감사 로그
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import logging
 from enum import StrEnum
 from typing import Any
 
+from core.config import get_settings
 from core.exceptions import AppException, ErrorCode
 
 logger = logging.getLogger("meister.audit")
@@ -41,6 +44,11 @@ class AuditAction(StrEnum):
     SYSTEM_PURGE = "SYSTEM_PURGE"
     STORAGE_GC = "STORAGE_GC"
     FILE_UPLOAD = "FILE_UPLOAD"
+    FILE_DOWNLOAD_TICKET = "FILE_DOWNLOAD_TICKET"
+    FILE_DOWNLOAD = "FILE_DOWNLOAD"
+    AUDIT_LOG_VIEW = "AUDIT_LOG_VIEW"
+    ADMIN_IP_DENIED = "ADMIN_IP_DENIED"
+    SESSION_IDLE_TIMEOUT = "SESSION_IDLE_TIMEOUT"
     CLASS_SCOPE_VIOLATION = "FORBIDDEN_CLASS_ACCESS"
     FORBIDDEN_CLASS_ACCESS = "FORBIDDEN_CLASS_ACCESS"
 
@@ -60,6 +68,7 @@ CRITICAL_AUDIT_ACTIONS = frozenset(
         AuditAction.PII_PURGE.value,
         AuditAction.SYSTEM_PURGE.value,
         AuditAction.STORAGE_GC.value,
+        AuditAction.FILE_DOWNLOAD.value,
     }
 )
 
@@ -87,6 +96,17 @@ SENSITIVE_KEYS = frozenset(
         "api_key",
         "apikey",
         "smtp_password",
+        "rrn",
+        "resident_registration_number",
+        "phone",
+        "mobile",
+        "tel",
+        "card_number",
+        "account_number",
+        "temp_password",
+        "admin_registration_code",
+        "cookie",
+        "set-cookie",
     }
 )
 
@@ -116,6 +136,87 @@ def redact_sensitive_data(data: Any) -> Any:
     return data
 
 
+def _get_audit_hmac_key() -> bytes:
+    cfg = get_settings()
+    raw_key = (getattr(cfg, "AUDIT_HMAC_KEY", "") or "").strip() or cfg.JWT_SECRET_KEY
+    return raw_key.encode("utf-8")
+
+
+def compute_audit_integrity_sig(
+    *,
+    actor_uuid: str | None = None,
+    actor_id: str | None = None,
+    actor_role: str = "system",
+    action_type: str,
+    target_type: str,
+    target_id: str | None = None,
+    ip_address: str | None = None,
+    details: dict[str, Any] | None = None,
+) -> str:
+    """감사 로그 행의 위·변조 탐지용 HMAC-SHA256 무결성 서명(hex)을 계산합니다."""
+    payload_details = {
+        k: v for k, v in (details or {}).items() if k != "_integrity"
+    }
+    canonical = json.dumps(
+        {
+            "actor_uuid": actor_uuid,
+            "actor_id": actor_id,
+            "actor_role": actor_role,
+            "action_type": action_type,
+            "target_type": target_type,
+            "target_id": target_id,
+            "ip_address": ip_address,
+            "details": payload_details,
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+    return hmac.new(
+        _get_audit_hmac_key(),
+        canonical.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def verify_audit_log_integrity(row: dict[str, Any]) -> bool:
+    """감사 로그 레코드의 `_integrity.sig` HMAC-SHA256 서명을 상수시간 검증합니다."""
+    raw_details = row.get("details")
+    details_dict: dict[str, Any] | None = None
+    if isinstance(raw_details, dict):
+        details_dict = raw_details
+    elif isinstance(raw_details, str):
+        try:
+            parsed = json.loads(raw_details)
+            if isinstance(parsed, dict):
+                details_dict = parsed
+        except ValueError:
+            return False
+
+    if not isinstance(details_dict, dict):
+        return False
+
+    integrity = details_dict.get("_integrity")
+    if not isinstance(integrity, dict):
+        return False
+    stored_sig = integrity.get("sig")
+    if integrity.get("alg") != "HMAC-SHA256" or not isinstance(stored_sig, str) or not stored_sig:
+        return False
+
+    expected_sig = compute_audit_integrity_sig(
+        actor_uuid=row.get("actor_uuid"),
+        actor_id=row.get("actor_id"),
+        actor_role=str(row.get("actor_role") or "system"),
+        action_type=str(row.get("action_type") or ""),
+        target_type=str(row.get("target_type") or ""),
+        target_id=str(row["target_id"]) if row.get("target_id") is not None else None,
+        ip_address=str(row["ip_address"]) if row.get("ip_address") is not None else None,
+        details=details_dict,
+    )
+    return hmac.compare_digest(stored_sig, expected_sig)
+
+
 async def write_audit_log(
     conn: Any,
     *,
@@ -137,19 +238,38 @@ async def write_audit_log(
     - `raise_on_error=True` 또는 `CRITICAL_AUDIT_ACTIONS`에 해당하는 민감 액션은
       감사 로그 기록 실패 시 예외를 삼키지 않고 즉시 전파하여 트랜잭션을 중단합니다.
     """
-    details_json: str | None = None
-    if details is not None:
-        redacted = redact_sensitive_data(details)
-        if isinstance(redacted, (dict, list)):
-            details_json = json.dumps(redacted, ensure_ascii=False, default=str)
-        else:
-            details_json = json.dumps({"value": str(redacted)}, ensure_ascii=False)
-
     target_id_str = str(target_id)[:100] if target_id is not None else None
     target_name_str = str(target_name)[:100] if target_name is not None else None
     actor_id_str = str(actor_id)[:50] if actor_id is not None else None
     actor_name_str = str(actor_name)[:50] if actor_name is not None else None
     actor_role_str = str(actor_role or "system")[:20].lower()
+    action_type_str = action_type[:50]
+    target_type_str = target_type[:50]
+    ip_address_str = ip_address[:45] if ip_address else None
+
+    if details is None:
+        details_dict: dict[str, Any] = {}
+    else:
+        redacted = redact_sensitive_data(details)
+        if isinstance(redacted, dict):
+            details_dict = dict(redacted)
+        elif isinstance(redacted, list):
+            details_dict = {"items": redacted}
+        else:
+            details_dict = {"value": str(redacted)}
+
+    sig = compute_audit_integrity_sig(
+        actor_uuid=actor_uuid,
+        actor_id=actor_id_str,
+        actor_role=actor_role_str,
+        action_type=action_type_str,
+        target_type=target_type_str,
+        target_id=target_id_str,
+        ip_address=ip_address_str,
+        details=details_dict,
+    )
+    details_dict["_integrity"] = {"alg": "HMAC-SHA256", "sig": sig}
+    details_json = json.dumps(details_dict, ensure_ascii=False, default=str)
 
     sql = """
         INSERT INTO system_audit_logs (
@@ -171,11 +291,11 @@ async def write_audit_log(
                     actor_id_str,
                     actor_name_str,
                     actor_role_str,
-                    action_type[:50],
-                    target_type[:50],
+                    action_type_str,
+                    target_type_str,
                     target_id_str,
                     target_name_str,
-                    ip_address[:45] if ip_address else None,
+                    ip_address_str,
                     details_json,
                 ),
             )

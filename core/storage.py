@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import codecs
 import contextlib
+import logging
 import os
 import re
 import uuid
@@ -29,6 +30,8 @@ from fastapi.responses import StreamingResponse
 from core.config import get_settings
 from core.exceptions import AppException, ErrorCode
 from core.security_utils import validate_xlsx_workbook_limits, validate_zip_bomb
+
+logger = logging.getLogger("meister.storage")
 
 ALLOWED_EXTENSIONS: set[str] = {
     # 이미지 (7)
@@ -653,7 +656,10 @@ def _unlink_paths_sync(file_paths: list[str], base_upload_dir: str | Path | None
             if abs_path.is_file():
                 abs_path.unlink()
                 deleted += 1
-        except (AppException, OSError):
+        except OSError as exc:
+            logger.warning("물리 증빙 파일 파기 실패 (path=%s, err=%s)", fp, type(exc).__name__)
+            continue
+        except AppException:
             continue
     return deleted
 
