@@ -3,6 +3,7 @@ from typing import Any
 from zipfile import BadZipFile
 
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
+from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from core.authorization import Actor, require_delegated_permission
@@ -21,6 +22,19 @@ ROW_ERRORS = {ErrorCode.USER_NOT_FOUND, ErrorCode.INVALID_SCORE, ErrorCode.VALID
               ErrorCode.EVALUATION_PERIOD_CLOSED}
 
 
+class ExcelGrantError(BaseModel):
+    row: int
+    student_id: int | None = None
+    reason: str
+
+
+class ExcelGrantResult(BaseModel):
+    total_rows: int
+    success_count: int
+    error_count: int
+    errors: list[ExcelGrantError]
+
+
 @router.post("/submissions/excel")
 async def upload_submission_excel(
     request: Request,
@@ -30,7 +44,7 @@ async def upload_submission_excel(
     year: int | None = Form(None, ge=1000, le=9999),
     actor: Actor = Depends(require_excel_upload),
     conn: Any = Depends(get_db), redis: StrictRedisWrapper = Depends(get_redis),
-) -> SrFormat[dict[str, Any]]:
+) -> SrFormat[ExcelGrantResult]:
     await check_rate_limit(redis, f"rl:submission-excel:{actor.uuid}", limit=10, window_seconds=60)
     if item_id is None and camel_item_id is None or item_id and camel_item_id and item_id != camel_item_id:
         raise AppException(ErrorCode.VALIDATION_ERROR)
@@ -59,5 +73,5 @@ async def upload_submission_excel(
                 raise
             errors.append({"row": row_number, "student_id": row.student_id, "reason": exc.error_code.value})
     errors.sort(key=lambda error: error["row"])
-    return SrFormat.ok(data={"total_rows": total, "success_count": total - len(errors),
-                             "error_count": len(errors), "errors": errors}, message="Excel 실적 일괄 업로드가 완료되었습니다.")
+    return SrFormat.ok(data=ExcelGrantResult(total_rows=total, success_count=total - len(errors),
+                             error_count=len(errors), errors=[ExcelGrantError(**error) for error in errors]), message="Excel 실적 일괄 업로드가 완료되었습니다.")

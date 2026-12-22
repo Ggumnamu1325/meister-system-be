@@ -21,6 +21,7 @@ def parse_submission_excel(path: Path | BytesIO, item_id: int):
         if tuple(cell.value for cell in header) != ("student_id", "score"):
             raise AppException(ErrorCode.VALIDATION_ERROR, "student_id와 score 열이 필요합니다.")
         valid, errors = [], []
+        seen_students = set()
         for row_number, cells in enumerate(rows, 2):
             if row_number > 501:
                 raise AppException(ErrorCode.FILE_TOO_LARGE)
@@ -29,12 +30,20 @@ def parse_submission_excel(path: Path | BytesIO, item_id: int):
             student_id, score = (cell.value for cell in cells)
             if student_id is None and score is None:
                 continue
+            if isinstance(student_id, str) and student_id.strip().isascii() and student_id.strip().isdigit():
+                student_id = int(student_id.strip())
+            elif isinstance(student_id, float) and student_id.is_integer():
+                student_id = int(student_id)
             try:
                 row = DirectGrant(student_id=student_id, item_id=item_id, score=score)
             except ValidationError:
                 errors.append({"row": row_number, "reason": "INVALID_ROW"})
             else:
-                valid.append((row_number, row))
+                if row.student_id in seen_students:
+                    errors.append({"row": row_number, "student_id": row.student_id, "reason": "DUPLICATE_STUDENT"})
+                else:
+                    seen_students.add(row.student_id)
+                    valid.append((row_number, row))
         if not valid and not errors:
             raise AppException(ErrorCode.VALIDATION_ERROR, "등록할 실적이 없습니다.")
         return valid, errors
