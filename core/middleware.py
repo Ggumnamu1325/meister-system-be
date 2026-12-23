@@ -41,6 +41,64 @@ logger = logging.getLogger("meister.middleware")
 _SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_\-.]{1,64}$")
 request_id_ctx: ContextVar[str] = ContextVar("request_id", default="-")
 
+_SENSITIVE_LOG_PATHS = (
+    "/api/v2/uploads/",
+    "/api/v2/admin/audit-logs",
+    "/api/v2/admin/users",
+    "/api/v2/admin/graduates",
+    "/api/v2/notifications/stream",
+    "/api/v2/batch/tasks/",
+    "/hub/schoolInfo",
+    "/hub/classInfo",
+)
+_SENSITIVE_PATH_QUERY_RE = re.compile(
+    r"((?:"
+    + "|".join(re.escape(p) for p in _SENSITIVE_LOG_PATHS)
+    + r")[^\s?\"'#]*)\?[^\s\"'#]+",
+)
+_INVITATION_PATH_RE = re.compile(r"(/api/v2/admin/users/invitations/)([^\s?&#\"']+)")
+_SENSITIVE_QUERY_PARAM_RE = re.compile(
+    r"([?&](?:ticket|token|keyword|search|q|api_key|apikey|key|secret|password|passwd|otp|code)=)([^&#\s\"']+)",
+    re.IGNORECASE,
+)
+
+
+def _redact_log_value(value: Any) -> Any:
+    """요청 경로/쿼리 문자열 내 일회용 티켓, 토큰, 검색 키워드, 초대코드를 주변 로그 포맷을 훼손하지 않고 마스킹합니다."""
+    if not isinstance(value, str):
+        cls_name = type(value).__name__
+        if cls_name != "URL":
+            return value
+        raw = str(value)
+    else:
+        raw = value
+
+    redacted = _SENSITIVE_PATH_QUERY_RE.sub(r"\1", raw)
+    redacted = _INVITATION_PATH_RE.sub(r"\1[REDACTED]", redacted)
+    redacted = _SENSITIVE_QUERY_PARAM_RE.sub(r"\1[REDACTED]", redacted)
+    return redacted
+
+
+class SensitiveLogFilter(logging.Filter):
+    """액세스/HTTP 클라이언트 로그에서 티켓·토큰·검색어·초대코드 평문 노출을 차단하는 코어 필터."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.msg, str):
+            record.msg = _redact_log_value(record.msg)
+        if isinstance(record.args, tuple):
+            record.args = tuple(_redact_log_value(value) for value in record.args)
+        elif isinstance(record.args, dict):
+            record.args = {k: _redact_log_value(v) for k, v in record.args.items()}
+        return True
+
+
+def register_sensitive_log_filters() -> None:
+    """Part D 임포트 여부와 무관하게 Core 기동 시점에 민감 요청 로그 마스킹 필터를 등록합니다."""
+    for name in ("httpx", "uvicorn.access", "meister", "meister.middleware"):
+        target_logger = logging.getLogger(name)
+        if not any(isinstance(f, SensitiveLogFilter) for f in target_logger.filters):
+            target_logger.addFilter(SensitiveLogFilter())
+
 
 class RequestIdLogFilter(logging.Filter):
     """모든 로그 레코드에 현재 요청의 `request_id`를 주입하는 구조화 로깅 필터."""

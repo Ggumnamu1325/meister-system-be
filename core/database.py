@@ -110,6 +110,11 @@ async def init_redis_pool() -> aioredis.Redis:
     parsed_url = urlparse(cfg.REDIS_URL)
     if not parsed_url.password and cfg.REDIS_PASSWORD:
         pool_kwargs["password"] = cfg.REDIS_PASSWORD
+    if (parsed_url.scheme or "").strip().lower() == "rediss":
+        redis_ssl_ca = (getattr(cfg, "REDIS_SSL_CA", "") or "").strip()
+        if redis_ssl_ca:
+            pool_kwargs["ssl_ca_certs"] = redis_ssl_ca
+            pool_kwargs["ssl_cert_reqs"] = "required"
 
     redis_pool = aioredis.ConnectionPool.from_url(cfg.REDIS_URL, **pool_kwargs)
     redis_client = aioredis.Redis(connection_pool=redis_pool)

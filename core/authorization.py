@@ -11,6 +11,7 @@ core/authorization.py - Meister V2 실시간 RBAC, Bug 8 학급 격리 및 Part 
 from __future__ import annotations
 
 import json
+import logging
 import math
 import time
 from collections.abc import Callable
@@ -39,6 +40,7 @@ try:
 except (ImportError, ModuleNotFoundError):  # pragma: no cover
     DictCursor = None  # type: ignore
 
+logger = logging.getLogger("meister.authorization")
 http_bearer = HTTPBearer(auto_error=False)
 
 VALID_TEACHER_POSITIONS = frozenset({"정담임", "부담임", "일반교사"})
@@ -271,28 +273,30 @@ def _is_must_change_allowed_request(request: Request | None) -> bool:
     return (method, path) in MUST_CHANGE_ALLOWED_ENDPOINTS
 
 
-async def authenticate_bearer_token(
+async def _verify_session_revocation_and_idle(
     *,
-    token: str,
-    conn: Any,
     redis: StrictRedisWrapper,
+    conn: Any,
+    user_uuid: str,
+    jti: str,
+    iat: float | None,
+    exp: int,
+    actor_id: str | None = None,
+    actor_role: str = "system",
     request: Request | None = None,
-    allow_must_change: bool = False,
-) -> Actor:
-    """JWT 검증 + Redis 블랙리스트/전역 폐기 + MySQL 실시간 Actor 재조회를 수행합니다."""
-    payload = decode_token(token, TokenPurpose.ACCESS)
-    user_uuid = str(payload["sub"])
-    jti = str(payload["jti"])
-    iat = float(payload["iat"])
-    exp = int(float(payload["exp"]))
+) -> None:
+    """Fail-Closed 블랙리스트, 전역 폐기(token_exempt 포함), 만료 및 유휴 타임아웃을 통합 검증합니다."""
+    if jti:
+        blacklisted, revoked_raw, exempt_raw, last_active_raw = await redis.mget(
+            f"blacklist:{jti}",
+            f"user_token_revoked_at:{user_uuid}",
+            f"token_exempt:{jti}",
+            f"session_last_active:{jti}",
+        )
+    else:
+        blacklisted, exempt_raw, last_active_raw = None, None, None
+        revoked_raw = await redis.get(f"user_token_revoked_at:{user_uuid}")
 
-    # Fail-Closed Redis 단일 MGET 왕복 확인 (장애 시 StrictRedisWrapper가 RedisUnavailableError(503) 즉시 raise)
-    blacklisted, revoked_raw, exempt_raw, last_active_raw = await redis.mget(
-        f"blacklist:{jti}",
-        f"user_token_revoked_at:{user_uuid}",
-        f"token_exempt:{jti}",
-        f"session_last_active:{jti}",
-    )
     if blacklisted:
         raise AppException(ErrorCode.UNAUTHORIZED, "로그아웃되었거나 폐기된 토큰입니다.")
 
@@ -306,9 +310,9 @@ async def authenticate_bearer_token(
             raise AppException(ErrorCode.TOKEN_REVOKED) from exc
         if not math.isfinite(revoked_at):
             raise AppException(ErrorCode.TOKEN_REVOKED)
-        if iat <= revoked_at:
+        if iat is None or iat <= revoked_at:
             exempt_valid = False
-            if exempt_raw is not None:
+            if jti and exempt_raw is not None:
                 exempt_str = (
                     exempt_raw.decode("utf-8") if isinstance(exempt_raw, bytes) else str(exempt_raw)
                 ).strip()
@@ -323,8 +327,11 @@ async def authenticate_bearer_token(
 
     cfg = get_settings()
     now_ts = time.time()
-    remaining_ttl = max(1, int(exp - now_ts))
-    if cfg.SESSION_IDLE_TIMEOUT_MINUTES > 0:
+    if exp > 0 and now_ts >= exp:
+        raise AppException(ErrorCode.UNAUTHORIZED, "만료된 세션입니다. 다시 로그인해주세요.")
+
+    if cfg.SESSION_IDLE_TIMEOUT_MINUTES > 0 and jti:
+        remaining_ttl = max(1, int(exp - now_ts)) if exp > 0 else max(1, cfg.ACCESS_TOKEN_EXPIRE_MINUTES * 60)
         if last_active_raw is not None:
             last_str = (
                 last_active_raw.decode("utf-8") if isinstance(last_active_raw, bytes) else str(last_active_raw)
@@ -336,18 +343,50 @@ async def authenticate_bearer_token(
             if not math.isfinite(last_active):
                 raise AppException(ErrorCode.UNAUTHORIZED, "유효하지 않은 세션 상태입니다. 다시 로그인해주세요.")
         else:
-            last_active = iat
+            last_active = iat if (iat is not None and math.isfinite(iat)) else now_ts
 
         if now_ts - last_active > cfg.SESSION_IDLE_TIMEOUT_MINUTES * 60:
             await blacklist_token(redis, jti, remaining_ttl)
+            resolved_actor_id = actor_id
+            resolved_actor_role = actor_role
+            if resolved_actor_id is None and conn is not None:
+                try:
+                    async with conn.cursor(**_cursor_kwargs()) as cur:
+                        await cur.execute(
+                            """
+                            SELECT uuid, id, email, role, must_change_password, is_deleted
+                            FROM users
+                            WHERE uuid = %s AND is_deleted = FALSE
+                            LIMIT 1
+                            """,
+                            (user_uuid,),
+                        )
+                        u_meta = await cur.fetchone()
+                    if u_meta:
+                        resolved_actor_id = str(u_meta["id"]) if u_meta.get("id") is not None else None
+                        resolved_actor_role = normalize_role(u_meta["role"])
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("유휴 세션 감사 메타데이터 조회 실패: %s", type(exc).__name__)
+            await write_audit_log(
+                conn,
+                actor_uuid=user_uuid,
+                actor_id=resolved_actor_id,
+                actor_role=resolved_actor_role,
+                action_type=AuditAction.SESSION_IDLE_TIMEOUT.value,
+                target_type="session",
+                target_id=jti,
+                ip_address=get_client_ip(request) if request is not None else None,
+                details={"idle_timeout_minutes": cfg.SESSION_IDLE_TIMEOUT_MINUTES},
+            )
             raise AppException(
                 ErrorCode.UNAUTHORIZED,
                 "일정 시간 동안 활동이 없어 자동으로 접속이 차단되었습니다. 다시 로그인해주세요.",
             )
         await touch_session_activity(redis, jti, remaining_ttl)
 
-    actor = await _load_actor_from_db(conn, user_uuid, jti=jti, iat=iat, exp=exp, token=token)
 
+async def _enforce_admin_ip_allowlist(conn: Any, actor: Actor, request: Request | None) -> None:
+    cfg = get_settings()
     if actor.role == "admin" and cfg.ADMIN_ALLOWED_IPS and request is not None:
         client_ip = get_client_ip(request)
         if not is_ip_in_allowlist(client_ip, cfg.ADMIN_ALLOWED_IPS):
@@ -367,6 +406,37 @@ async def authenticate_bearer_token(
                 ErrorCode.FORBIDDEN,
                 "허용되지 않은 IP 주소에서는 관리자 기능에 접근할 수 없습니다.",
             )
+
+
+async def authenticate_bearer_token(
+    *,
+    token: str,
+    conn: Any,
+    redis: StrictRedisWrapper,
+    request: Request | None = None,
+    allow_must_change: bool = False,
+) -> Actor:
+    """JWT 검증 + Redis 블랙리스트/전역 폐기 + MySQL 실시간 Actor 재조회를 수행합니다."""
+    payload = decode_token(token, TokenPurpose.ACCESS)
+    user_uuid = str(payload["sub"])
+    jti = str(payload["jti"])
+    iat = float(payload["iat"])
+    exp = int(float(payload["exp"]))
+
+    await _verify_session_revocation_and_idle(
+        redis=redis,
+        conn=conn,
+        user_uuid=user_uuid,
+        jti=jti,
+        iat=iat,
+        exp=exp,
+        actor_id=str(payload.get("id")) if payload.get("id") is not None else None,
+        actor_role=str(payload.get("role") or "system"),
+        request=request,
+    )
+
+    actor = await _load_actor_from_db(conn, user_uuid, jti=jti, iat=iat, exp=exp, token=token)
+    await _enforce_admin_ip_allowlist(conn, actor, request)
 
     if actor.must_change_password and not allow_must_change and not _is_must_change_allowed_request(request):
         raise AppException(ErrorCode.MUST_CHANGE_PASSWORD)
@@ -451,6 +521,7 @@ async def get_current_user_with_query_token(
 
         ticket_issued_at: float | None = None
         ticket_jti: str = ""
+        ticket_exp: int = 0
         consumed_uuid: str = ""
         if consumed_raw.startswith("{"):
             try:
@@ -459,51 +530,59 @@ async def get_current_user_with_query_token(
                 ticket_jti = str(ticket_data.get("jti") or "").strip()
                 if ticket_data.get("iat") is not None:
                     ticket_issued_at = float(ticket_data["iat"])
-            except (ValueError, TypeError):
-                raise AppException(ErrorCode.UNAUTHORIZED, "유효하지 않은 SSE 티켓 형식입니다.")
+                    if not math.isfinite(ticket_issued_at):
+                        raise ValueError("non-finite iat")
+                if ticket_data.get("exp") is not None:
+                    raw_exp = float(ticket_data["exp"])
+                    if not math.isfinite(raw_exp) or raw_exp <= 0:
+                        raise ValueError("invalid exp")
+                    ticket_exp = int(raw_exp)
+            except (ValueError, TypeError) as exc:
+                raise AppException(ErrorCode.UNAUTHORIZED, "유효하지 않은 SSE 티켓 형식입니다.") from exc
         elif ":" in consumed_raw:
-            parts = consumed_raw.split(":", 2)
+            parts = consumed_raw.split(":", 3)
             consumed_uuid = parts[0].strip()
             try:
-                ticket_issued_at = float(parts[1])
-            except ValueError:
-                ticket_issued_at = None
-            if len(parts) == 3:
-                ticket_jti = parts[2].strip()
+                if len(parts) >= 2 and parts[1].strip():
+                    ticket_issued_at = float(parts[1].strip())
+                    if not math.isfinite(ticket_issued_at):
+                        raise ValueError("non-finite iat")
+                if len(parts) >= 3:
+                    ticket_jti = parts[2].strip()
+                if len(parts) == 4 and parts[3].strip():
+                    raw_exp = float(parts[3].strip())
+                    if not math.isfinite(raw_exp) or raw_exp <= 0:
+                        raise ValueError("invalid exp")
+                    ticket_exp = int(raw_exp)
+            except ValueError as exc:
+                raise AppException(ErrorCode.UNAUTHORIZED, "유효하지 않은 SSE 티켓 형식입니다.") from exc
         else:
             consumed_uuid = consumed_raw.strip()
 
         if not consumed_uuid:
             raise AppException(ErrorCode.UNAUTHORIZED, "유효하지 않은 SSE 티켓입니다.")
 
-        if ticket_jti:
-            blacklisted, revoked_at_raw = await redis.mget(
-                f"blacklist:{ticket_jti}",
-                f"user_token_revoked_at:{consumed_uuid}",
-            )
-            if blacklisted:
-                raise AppException(ErrorCode.UNAUTHORIZED, "로그아웃되었거나 폐기된 세션의 SSE 티켓입니다.")
-        else:
-            revoked_at_raw = await redis.get(f"user_token_revoked_at:{consumed_uuid}")
+        await _verify_session_revocation_and_idle(
+            redis=redis,
+            conn=conn,
+            user_uuid=consumed_uuid,
+            jti=ticket_jti,
+            iat=ticket_issued_at,
+            exp=ticket_exp,
+            request=request,
+        )
 
-        if revoked_at_raw:
-            try:
-                revoked_at = float(
-                    revoked_at_raw.decode("utf-8") if isinstance(revoked_at_raw, bytes) else str(revoked_at_raw)
-                )
-            except ValueError:
-                revoked_at = None
-            if revoked_at is not None and (ticket_issued_at is None or ticket_issued_at <= revoked_at):
-                raise AppException(ErrorCode.TOKEN_REVOKED, "보안 조치로 세션이 무효화되었습니다. 다시 로그인해주세요.")
-
+        # exp=0 방지: 스트림 생명주기 연장(streams.alive의 iat+3600 폴백) 차단
+        effective_exp = ticket_exp if ticket_exp > 0 else int(time.time()) + 60
         actor = await _load_actor_from_db(
             conn,
             consumed_uuid,
             jti=ticket_jti,
             iat=ticket_issued_at or 0.0,
-            exp=0,
+            exp=effective_exp,
             token="",
         )
+        await _enforce_admin_ip_allowlist(conn, actor, request)
         if actor.must_change_password:
             raise AppException(ErrorCode.MUST_CHANGE_PASSWORD)
         return actor

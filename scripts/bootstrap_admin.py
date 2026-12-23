@@ -40,7 +40,12 @@ def _cursor_kwargs() -> dict[str, Any]:
     return {"cursor": DictCursor} if DictCursor is not None else {}
 
 
-def _validate_admin_password(admin_password: str) -> None:
+def _validate_admin_password(
+    admin_password: str,
+    *,
+    username: str | None = None,
+    email: str | None = None,
+) -> None:
     pw = (admin_password or "").strip()
     if not pw:
         raise RuntimeError("[FATAL] INITIAL_ADMIN_PASSWORD 환경변수가 설정되지 않았습니다.")
@@ -48,10 +53,10 @@ def _validate_admin_password(admin_password: str) -> None:
     if lowered in _DISALLOWED_DEFAULT_PASSWORDS or lowered.startswith(_BLOCKED_SECRET_PREFIXES):
         raise RuntimeError("[FATAL] INITIAL_ADMIN_PASSWORD에 기본값 또는 플레이스홀더를 사용할 수 없습니다.")
     try:
-        ensure_password_complexity(pw)
+        ensure_password_complexity(pw, username=username, email=email)
     except AppException as exc:
         raise RuntimeError(
-            "[FATAL] INITIAL_ADMIN_PASSWORD는 8~72바이트 영문자·숫자·특수문자를 모두 포함해야 합니다."
+            "[FATAL] INITIAL_ADMIN_PASSWORD는 8~72바이트 복잡도 정책(ID/이메일 포함 금지 포함)을 충족해야 합니다."
         ) from exc
 
 
@@ -82,6 +87,9 @@ async def bootstrap_admin(
         existing = await cur.fetchone()
     if existing:
         return {"created": False, "uuid": str(existing["uuid"])}
+
+    # 실제 관리자 계정 생성 직전에 로그인 ID/이메일 포함 여부까지 완전 검증
+    _validate_admin_password(resolved_pw, username=resolved_id, email=resolved_email)
 
     admin_uuid = str(uuid.uuid4())
     pw_hash = hash_password_sync(resolved_pw.strip())
