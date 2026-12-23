@@ -38,6 +38,8 @@ async def delete_submission(conn, actor, submission_id, version, request):
             row = await cur.fetchone()
             if not row:
                 raise AppException(ErrorCode.SUBMISSION_NOT_FOUND)
+            if actor.role == "student" and row["data_source"] != "STUDENT_SUBMISSION":
+                raise AppException(ErrorCode.FORBIDDEN)
             await authorize_submission_access(actor, submission_id, conn, action="delete", request=request)
             if row["version"] != version:
                 await assert_optimistic_lock(conn, "submissions", "submission_id", submission_id, version, 0)

@@ -15,11 +15,13 @@ def database():
     conn.autocommit, conn.commit, conn.rollback = AsyncMock(), AsyncMock(), AsyncMock()
     cur.execute = AsyncMock()
     cur.rowcount = 1
-    cur.fetchone = AsyncMock(return_value={
+    row = {
         "student_id": 2, "status_code": 3, "approval_stage": "TEACHER_CONFIRMED",
         "version": 1, "granted_score": 20, "activity_date": date(2026, 4, 1),
         "grade": 2, "year_id": 1, "year_status": "ACTIVE",
-    })
+    }
+    cur.fetchone = AsyncMock(side_effect=[{"year_id": 1}, {"status": "ACTIVE"}, row])
+    cur.test_row = row
     conn.cursor.return_value.__aenter__ = AsyncMock(return_value=cur)
     conn.cursor.return_value.__aexit__ = AsyncMock(return_value=False)
     return conn, cur
@@ -47,7 +49,7 @@ async def test_decision_preserves_or_removes_score(resolution, expected_status, 
     conn, cur = database()
     result = await deliberate(conn, resolution)
     assert result.data.stage == expected_stage
-    assert cur.execute.await_args_list[1].args[1][:3] == (expected_status, expected_stage, expected_score)
+    assert cur.execute.await_args_list[3].args[1][:3] == (expected_status, expected_stage, expected_score)
     conn.commit.assert_awaited_once()
 
 
@@ -67,8 +69,33 @@ def test_duplicate_ids_rejected():
 
 async def test_unconfirmed_submission_fails():
     conn, cur = database()
-    cur.fetchone.return_value["status_code"] = 1
+    cur.test_row["status_code"] = 1
     with pytest.raises(AppException) as error:
         await deliberate(conn, "PASSED")
-    assert error.value.error_code == ErrorCode.CONFLICT
+    assert error.value.error_code == ErrorCode.VALIDATION_ERROR
     conn.rollback.assert_awaited_once()
+
+
+async def test_passed_month_does_not_check_month_closure():
+    conn, cur = database()
+    cur.test_row["grade"] = 3
+    await deliberate(conn, "PASSED")
+    assert not any("monthly_evaluation_closures" in call.args[0] for call in cur.execute.await_args_list)
+    conn.commit.assert_awaited_once()
+
+
+async def test_rejection_in_closed_month_is_blocked():
+    conn, cur = database()
+    cur.test_row["grade"] = 3
+    row = cur.test_row
+    cur.fetchone.side_effect = [{"year_id": 1}, {"status": "ACTIVE"}, row, {"is_closed": True}]
+    with pytest.raises(AppException) as error:
+        await deliberate(conn, "REJECTED")
+    assert error.value.error_code == ErrorCode.EVALUATION_PERIOD_CLOSED
+    conn.rollback.assert_awaited_once()
+    conn.commit.assert_not_awaited()
+
+
+def test_extra_fields_rejected():
+    with pytest.raises(ValidationError):
+        route.CommitteeRequest(submission_ids=[5], resolution="PASSED", injected=True)

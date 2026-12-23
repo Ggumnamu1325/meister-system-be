@@ -10,13 +10,13 @@ from core.circuit_breaker import StrictRedisWrapper
 from core.database import get_db, get_redis, restore_autocommit_or_close, rollback_or_close
 from core.exceptions import AppException, ErrorCode
 from core.security import check_rate_limit, get_client_ip
-from schemas.common import SrFormat
+from schemas.common import SrFormat, StrictBaseModel
 
 router = APIRouter(tags=["Part B - Submissions"])
 require_committee = require_delegated_permission("COMMITTEE_DELIBERATE")
 
 
-class CommitteeRequest(BaseModel):
+class CommitteeRequest(StrictBaseModel):
     submission_ids: list[int] = Field(min_length=1, max_length=500)
     resolution: Literal["PASSED", "REJECTED"]
     meeting_minutes: str | None = Field(default=None, max_length=10000)
@@ -51,6 +51,25 @@ async def committee_deliberate(
     await conn.autocommit(False)
     try:
         async with conn.cursor(cursor=DictCursor) as cur:
+            # Lock all academic years first, in ID order, before locking submissions.
+            year_ids = set()
+            for submission_id in sorted(body.submission_ids):
+                await cur.execute(
+                    """SELECT COALESCE(s.activity_year_id,a.year_id) AS year_id
+                    FROM submissions s JOIN evaluation_items i ON i.item_id=s.item_id
+                    JOIN certification_areas a ON a.area_id=i.area_id
+                    WHERE s.submission_id=%s AND COALESCE(s.is_deleted,FALSE)=FALSE""",
+                    (submission_id,),
+                )
+                reference = await cur.fetchone()
+                if not reference:
+                    raise AppException(ErrorCode.SUBMISSION_NOT_FOUND)
+                year_ids.add(reference["year_id"])
+            for year_id in sorted(year_ids):
+                await cur.execute("SELECT status FROM academic_years WHERE year_id=%s FOR SHARE", (year_id,))
+                year = await cur.fetchone()
+                if not year or year["status"] == "CLOSED":
+                    raise AppException(ErrorCode.INACTIVE_YEAR)
             for submission_id in sorted(body.submission_ids):
                 await cur.execute(
                     """SELECT s.student_id,s.status_code,s.approval_stage,s.version,s.granted_score,
@@ -68,13 +87,15 @@ async def committee_deliberate(
                 row = await cur.fetchone()
                 if not row:
                     raise AppException(ErrorCode.SUBMISSION_NOT_FOUND)
+                if row["year_id"] not in year_ids:
+                    raise AppException(ErrorCode.CONFLICT, "활동 학년도가 변경되었습니다.")
                 if row["year_status"] == "CLOSED":
                     raise AppException(ErrorCode.INACTIVE_YEAR)
                 if row["status_code"] != 3 or row["approval_stage"] != "TEACHER_CONFIRMED":
-                    raise AppException(ErrorCode.CONFLICT, "확인 평가가 완료된 실적만 심의할 수 있습니다.")
+                    raise AppException(ErrorCode.VALIDATION_ERROR, "확인 평가가 완료된 실적만 심의할 수 있습니다.")
                 if row["grade"] is None or (row["grade"] == 3 and row["activity_date"] is None):
                     raise AppException(ErrorCode.CONFLICT, "활동 학년과 평가월을 확인하세요.")
-                if row["grade"] == 3 and 3 <= row["activity_date"].month <= 7:
+                if not passed and row["grade"] == 3 and 3 <= row["activity_date"].month <= 7:
                     await cur.execute(
                         "SELECT is_closed FROM monthly_evaluation_closures WHERE year_id=%s AND grade=3 AND eval_month=%s FOR SHARE",
                         (row["year_id"], row["activity_date"].month),
