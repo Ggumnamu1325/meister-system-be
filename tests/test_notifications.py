@@ -18,10 +18,24 @@ class NotificationCursor(AwardCursor):
         norm = " ".join(sql.upper().split())
         notes = self.conn.state.notifications
         self._results, self.rowcount = [], 0
-        if "FROM NOTIFICATIONS WHERE RECIPIENT_UUID" in norm:
+        if norm.startswith("WITH VISIBLE AS"):
+            uuid, _, unread, category, _, nid, _, size, offset = params
+            visible = [
+                n
+                for n in notes
+                if n["recipient_uuid"] == uuid
+                and (not unread or not n["is_read"])
+                and (category is None or n["category"] == category)
+                and (nid is None or n["notification_id"] == nid)
+            ]
+            page = sorted(visible, key=lambda n: -n["notification_id"])[offset : offset + size]
+            self._results = [
+                {**{key: val for key, val in n.items() if key != "recipient_uuid"}, "total": len(visible)} for n in page
+            ] or [{"total": len(visible), "notification_id": None}]
+        elif "FROM NOTIFICATIONS WHERE RECIPIENT_UUID" in norm:
             rows = [n.copy() for n in notes if n["recipient_uuid"] == params[0]]
-            if len(params)==1 and "IS_READ = FALSE" in norm:
-                rows=[n for n in rows if not n["is_read"]]
+            if len(params) == 1 and "IS_READ = FALSE" in norm:
+                rows = [n for n in rows if not n["is_read"]]
             if len(params) > 1:
                 rows = [
                     n
@@ -48,7 +62,7 @@ class NotificationCursor(AwardCursor):
             return await super().execute(sql, params)
         if "COUNT(*)" not in norm:
             for row in self._results:
-                row.pop("recipient_uuid",None)  # SELECT의 허용 컬럼만 반환하는 DictCursor 모사
+                row.pop("recipient_uuid", None)  # SELECT의 허용 컬럼만 반환하는 DictCursor 모사
         self.conn.queries.append(norm)
 
 

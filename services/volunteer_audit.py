@@ -33,6 +33,8 @@ async def audit_plan(
     await write_audit_log(
         conn,
         actor_uuid=actor.uuid,
+        actor_id=actor.id,
+        actor_name=actor.name,
         actor_role=actor.role,
         action_type=action,
         target_type=target_type,

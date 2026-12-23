@@ -103,6 +103,8 @@ def test_excel_multipart_uses_only_the_upload_body_limit():
         ),
         (PointUpdate, {"is_deleted": True}),
         (PointUpdate, {"points": None}),
+        (PointUpdate, {"points": "1000.00"}),
+        (PointUpdate, {"points": "-1000.00"}),
         (PointUpdate, {}),
         (RuleUpdate, {"type": None}),
         (RuleCreate, {"code": "DM-1", "name": "test", "type": "DEMERIT", "points": "NaN"}),

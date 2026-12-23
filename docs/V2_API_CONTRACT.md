@@ -3416,7 +3416,7 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
 - **Error Responses**:
   - `400 VALIDATION_ERROR`: 요청 파라미터 유효성 검증 실패 또는 필수 값 누락
   - `401 UNAUTHORIZED`: 인증 헤더 누락 또는 만료된 액세스 토큰
-  - `403 FORBIDDEN`: 관리자 전용 권한 필요
+  - `403 FORBIDDEN`: 교사 또는 관리자 권한 필요
   - `503 SERVICE_UNAVAILABLE`: Redis/DB 일시적 장애 또는 Fail-Closed 차단
 
 ---
@@ -3448,7 +3448,7 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
 - **Error Responses**:
   - `400 VALIDATION_ERROR`: 요청 파라미터 유효성 검증 실패 또는 필수 값 누락
   - `401 UNAUTHORIZED`: 인증 헤더 누락 또는 만료된 액세스 토큰
-  - `403 FORBIDDEN`: 관리자 전용 권한 필요
+  - `403 FORBIDDEN`: 교사 또는 관리자 권한 필요
   - `503 SERVICE_UNAVAILABLE`: Redis/DB 일시적 장애 또는 Fail-Closed 차단
 
 ---
@@ -4007,8 +4007,8 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
 - **Error Responses**:
   - `400 INVALID_POINT_SIGN`: 부호 모순
   - `401 UNAUTHORIZED`: 미인증
-  - `403 FORBIDDEN`: 타 교사 부여 내역 수정 불가
-  - `404 NOT_FOUND`: 내역 부재
+  - `403 FORBIDDEN`: 지원하지 않는 역할 또는 관리자 이관 요건 미충족
+  - `404 NOT_FOUND`: 다른 교사가 부여한 내역을 교사가 요청했거나 내역 부재
   - `503 SERVICE_UNAVAILABLE`: 수정 실패
 
 ### [PNT-05] 상벌점 내역 삭제 (Soft Delete)
@@ -4035,7 +4035,7 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
 - **Error Responses**:
   - `401 UNAUTHORIZED`: 미인증
   - `403 FORBIDDEN`: 권한 없음
-  - `404 NOT_FOUND`: 내역 부재
+  - `404 NOT_FOUND`: 다른 교사가 부여한 내역을 교사가 요청했거나 내역 부재
   - `503 SERVICE_UNAVAILABLE`: 삭제 실패
 
 ### [PNT-07] 벌점 10점/20점 단계 알림 패널 조회
@@ -4080,6 +4080,7 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
 ### [NOTI-01] 알림 목록 조회
 - **Method & Path**: `GET /api/v2/notifications`
 - **인가(RBAC)**: 로그인 사용자 전원 (본인 알림)
+- 벌점 임계치 알림은 해당 학년도 담당 담임 또는 현재 위임 권한이 있는 교사에게만 표시합니다. 삭제되거나 보존기한이 지난 학생의 임계치 알림은 숨깁니다.
 - **Query Parameters**: `is_read`: bool (선택), `page`: int, `size`: int
 - **Response Body (`200 OK`)**:
   ```json

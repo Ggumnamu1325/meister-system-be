@@ -84,7 +84,7 @@ async def create_record(
         saved = await save_plan_attachment(payload.file, actor, redis, category="volunteer_records")
         async with database() as conn:
             if actor.token:
-                actor = await authenticate_bearer_token(token=actor.token, conn=conn, redis=redis)
+                actor = await authenticate_bearer_token(token=actor.token, conn=conn, redis=redis, request=request)
             if actor.role != "student" or actor.student_id != row["student_id"]:
                 raise AppException(ErrorCode.FORBIDDEN)
             outcome = PlanTransactionOutcome()

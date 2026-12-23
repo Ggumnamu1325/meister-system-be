@@ -49,6 +49,7 @@ async def match_student(conn, uid, year_id):
             """SELECT s.student_id FROM students s JOIN users u ON u.uuid=s.uuid
             JOIN student_academic_records sar ON sar.student_id=s.student_id
             WHERE s.student_uid=%s AND sar.year_id=%s AND COALESCE(s.is_deleted,FALSE)=FALSE
+                  AND (s.retention_until IS NULL OR s.retention_until>=CURDATE())
             AND u.is_deleted=FALSE AND u.role=0 AND s.enrollment_status IN ('ENROLLED','RETAINED')
             AND sar.record_status IN ('ACTIVE','RETAINED','TRANSFERRED_IN')""",
             (uid, year_id),
@@ -77,7 +78,7 @@ async def preview(database, actor, file, source, redis, *, request=None):
     daily_hours = defaultdict(Decimal)
     async with database() as conn:
         if actor.token:
-            actor = await authenticate_bearer_token(token=actor.token, conn=conn, redis=redis)
+            actor = await authenticate_bearer_token(token=actor.token, conn=conn, redis=redis, request=request)
         if actor.role not in {"teacher", "admin"}:
             raise AppException(ErrorCode.FORBIDDEN)
         async with plan_transaction(conn):
