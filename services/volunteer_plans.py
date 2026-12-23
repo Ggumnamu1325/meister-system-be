@@ -107,7 +107,8 @@ async def _eligible_student(conn: Any, student_id: int, year_id: int) -> None:
                WHERE s.student_id = %s AND sar.year_id = %s
                AND s.enrollment_status IN ('ENROLLED', 'RETAINED')
                AND sar.record_status IN ('ACTIVE', 'RETAINED', 'TRANSFERRED_IN')
-               AND COALESCE(s.is_deleted, FALSE) = FALSE FOR SHARE""",
+               AND COALESCE(s.is_deleted, FALSE) = FALSE
+                  AND (s.retention_until IS NULL OR s.retention_until>=CURDATE()) FOR SHARE""",
             (student_id, year_id),
         )
         if await cur.fetchone() is None:
@@ -141,7 +142,7 @@ async def create_plan(
             # 긴 파일 처리 중 세션이 폐기되거나 역할이 바뀌었을 수 있습니다.
             # Redis 및 인증 DB 재조회도 쓰기 트랜잭션 시작 전에 끝냅니다.
             if actor.token and saved is not None:
-                actor = await authenticate_bearer_token(token=actor.token, conn=conn, redis=redis)
+                actor = await authenticate_bearer_token(token=actor.token, conn=conn, redis=redis, request=request)
             if actor.role != "student" or actor.student_id is None:
                 raise AppException(ErrorCode.FORBIDDEN)
             outcome = PlanTransactionOutcome()

@@ -41,7 +41,8 @@ async def student_stats(conn, actor, sid, *, year=None, request=None, authorizer
         async with conn.cursor(cursor=DictCursor) as cur:
             await cur.execute(
                 """SELECT s.student_id FROM students s JOIN users u ON u.uuid=s.uuid
-                WHERE s.student_id=%s AND COALESCE(s.is_deleted,FALSE)=FALSE AND u.is_deleted=FALSE""",
+                WHERE s.student_id=%s AND COALESCE(s.is_deleted,FALSE)=FALSE
+                  AND (s.retention_until IS NULL OR s.retention_until>=CURDATE()) AND u.is_deleted=FALSE""",
                 (sid,),
             )
             if await cur.fetchone() is None:
@@ -120,7 +121,8 @@ async def summary(conn, actor, paging, *, year=None, grade=None, class_no=None, 
                 FROM students s JOIN users u ON u.uuid=s.uuid
                 JOIN student_academic_records sar ON sar.student_id=s.student_id AND sar.year_id=%s
                 LEFT JOIN volunteer_records vr ON vr.student_id=s.student_id
-                WHERE COALESCE(s.is_deleted,FALSE)=FALSE AND u.is_deleted=FALSE
+                WHERE COALESCE(s.is_deleted,FALSE)=FALSE
+                  AND (s.retention_until IS NULL OR s.retention_until>=CURDATE()) AND u.is_deleted=FALSE
                   AND (%s IS NULL OR sar.grade=%s) AND (%s IS NULL OR sar.`class`=%s)
                 GROUP BY s.student_id,s.name,sar.grade,sar.`class`,sar.number
                 HAVING (%s=FALSE OR cumulative_hours<85)
@@ -136,7 +138,8 @@ async def summary(conn, actor, paging, *, year=None, grade=None, class_no=None, 
                     FROM students s JOIN users u ON u.uuid=s.uuid JOIN student_academic_records sar
                       ON sar.student_id=s.student_id AND sar.year_id=%s
                     LEFT JOIN volunteer_records vr ON vr.student_id=s.student_id
-                    WHERE COALESCE(s.is_deleted,FALSE)=FALSE AND u.is_deleted=FALSE
+                    WHERE COALESCE(s.is_deleted,FALSE)=FALSE
+                  AND (s.retention_until IS NULL OR s.retention_until>=CURDATE()) AND u.is_deleted=FALSE
                       AND (%s IS NULL OR sar.grade=%s) AND (%s IS NULL OR sar.`class`=%s)
                     GROUP BY s.student_id HAVING (%s=FALSE OR hours<85)) scoped""",
                     params,

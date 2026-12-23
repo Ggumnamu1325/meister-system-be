@@ -230,7 +230,7 @@ async def test_criteria_stats_and_scope_http(env):
     assert (await c.get(base + "/stats/summary?class_no=2", headers=h(2))).status_code == 403
     async with database() as conn, conn.cursor() as cur:
         await cur.execute(
-            "SELECT COUNT(*) FROM system_audit_logs WHERE actor_uuid=%s AND action_type='CLASS_SCOPE_VIOLATION'",
+            "SELECT COUNT(*) FROM system_audit_logs WHERE actor_uuid=%s AND action_type='FORBIDDEN_CLASS_ACCESS'",
             (a[2].uuid,),
         )
         assert (await cur.fetchone())[0] >= 2
@@ -273,7 +273,10 @@ async def test_point_catalog_sign_grant_owner_and_admin_transfer(env):
         await cur.execute("SELECT related_area FROM merits WHERE merits_point_id=%s", (pid,))
         assert (await cur.fetchone())[0] == "공동체"
     assert (await c.patch(f"/api/v2/points/{pid}", headers=h(3), json={"reason": None})).status_code == 400
-    assert (await c.patch(f"/api/v2/points/{pid}", headers=h(2), json={"points": -11})).status_code == 403
+    foreign = await c.patch(f"/api/v2/points/{pid}", headers=h(2), json={"points": -11})
+    missing = await c.patch("/api/v2/points/2147483647", headers=h(2), json={"points": -11})
+    assert foreign.status_code == missing.status_code == 404
+    assert foreign.json() == missing.json()
     assert (await c.patch(f"/api/v2/points/{pid}", headers=h(4), json={"points": -11})).status_code == 403
     r = await c.patch(f"/api/v2/points/{pid}", headers=h(3), json={"points": -11})
     assert r.status_code == 200, r.text
@@ -295,6 +298,34 @@ async def test_point_catalog_sign_grant_owner_and_admin_transfer(env):
     delegated = await c.get("/api/v2/notifications", headers=h(5))
     assert delegated.status_code == 200, delegated.text
     assert any(item["target_type"] == "MERIT_THRESHOLD" for item in delegated.json()["data"]["items"])
+    for who in (2, 5):
+        notes = await c.get("/api/v2/notifications?category=DEMERIT_ALERT", headers=h(who))
+        assert notes.status_code == 200, notes.text
+        assert notes.json()["data"]["total"] == 1
+    note_id = notes.json()["data"]["items"][0]["notification_id"]
+    async with database() as conn, conn.cursor() as cur:
+        await cur.execute("DELETE FROM teacher_delegated_permissions WHERE teacher_id=%s", (a[5].teachers_id,))
+    revoked = await c.get("/api/v2/notifications?category=DEMERIT_ALERT", headers=h(5))
+    assert revoked.json()["data"] == {"total": 0, "items": []}
+    assert (await c.patch(f"/api/v2/notifications/{note_id}/read", headers=h(5))).status_code == 404
+    async with database() as conn, conn.cursor() as cur:
+        await cur.execute("UPDATE students SET retention_until='2000-01-01' WHERE student_id=%s", (a[0].student_id,))
+    for who in (2, 5):
+        notes = await c.get("/api/v2/notifications?category=DEMERIT_ALERT", headers=h(who))
+        assert notes.status_code == 200, notes.text
+        assert notes.json()["data"] == {"total": 0, "items": []}
+    assert (await c.patch(f"/api/v2/notifications/{note_id}/read", headers=h(5))).status_code == 404
+    scoped_points = await c.get("/api/v2/points", headers=h(3))
+    assert scoped_points.json()["data"]["total"] == 0
+    stats = await c.get(f"/api/v2/volunteer/stats/students/{a[0].student_id}", headers=h(4))
+    assert stats.status_code == 404
+    async with database() as conn, conn.cursor() as cur:
+        await cur.execute("UPDATE students SET retention_until=NULL WHERE student_id=%s", (a[0].student_id,))
+        await cur.execute(
+            "SELECT COUNT(*) FROM system_audit_logs WHERE actor_uuid=%s AND actor_id=%s AND actor_name=%s",
+            (a[3].uuid, a[3].id, a[3].name),
+        )
+        assert (await cur.fetchone())[0] > 0
     async with database() as conn, conn.cursor() as cur:
         await cur.execute("UPDATE teachers SET is_deleted=TRUE WHERE teachers_id=%s", (a[3].teachers_id,))
     r = await c.delete(f"/api/v2/points/{pid}", headers=h(4))

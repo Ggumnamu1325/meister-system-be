@@ -147,6 +147,8 @@ async def mutate_point(conn, actor, pid, *, payload=None, delete=False, request=
     if actor.role not in {"teacher", "admin"}:
         raise AppException(ErrorCode.FORBIDDEN)
     visible = await point_row(conn, pid)
+    if actor.role == "teacher" and (actor.teachers_id is None or actor.teachers_id != visible["teachers_id"]):
+        raise AppException(ErrorCode.NOT_FOUND)
     await authorize_point_mutation(actor, visible, conn)
     async with plan_transaction(conn):
         async with conn.cursor(cursor=DictCursor) as cur:

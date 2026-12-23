@@ -4,6 +4,7 @@ from functools import wraps
 
 from asyncmy.cursors import DictCursor
 
+from core.audit import AuditAction
 from core.authorization import resolve_teacher_scope
 from core.exceptions import AppException, ErrorCode
 from services.volunteer_audit import audit_plan
@@ -54,7 +55,7 @@ def audit_scope_denials(function):
                 await audit_plan(
                     conn,
                     actor,
-                    "CLASS_SCOPE_VIOLATION",
+                    AuditAction.CLASS_SCOPE_VIOLATION.value,
                     None,
                     request=kwargs.get("request"),
                     target_type="CLASS_SCOPE",

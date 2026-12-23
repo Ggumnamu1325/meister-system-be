@@ -4,6 +4,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
 
+from core.audit import AuditAction
 from core.authorization import Actor, authorize_file_ownership
 from core.exceptions import AppException, ErrorCode
 from core.security import create_download_ticket
@@ -21,6 +22,7 @@ from schemas.volunteer_actions import (
 )
 from schemas.volunteer_records import RecordView
 from services import volunteer_awards as service
+from services.volunteer_audit import audit_plan
 from services.volunteer_auth import require_roles
 from services.volunteer_records import get_record
 
@@ -97,7 +99,19 @@ async def record_ticket(
         actor.model_copy(update={"year_id": None}), row.attachment_path, conn, request=request
     )
     path = row.attachment_path.lstrip("/").removeprefix("uploads/")
-    ticket = await create_download_ticket(redis, user_uuid=actor.uuid, role=actor.role, file_path=path, ttl_seconds=60)
+    reason = "봉사활동 증빙 확인"
+    await audit_plan(
+        conn,
+        actor,
+        AuditAction.FILE_DOWNLOAD_TICKET.value,
+        record_id,
+        request=request,
+        target_type="VOLUNTEER_RECORD",
+        details={"reason": reason},
+    )
+    ticket = await create_download_ticket(
+        redis, user_uuid=actor.uuid, role=actor.role, file_path=path, ttl_seconds=60, actor_id=actor.id, reason=reason
+    )
     return SrFormat[UploadTicketResponse].ok(
         data=UploadTicketResponse(
             ticket=ticket, expires_in=60, download_url="/api/v2/uploads/" + path + "?ticket=" + ticket

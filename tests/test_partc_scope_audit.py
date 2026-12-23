@@ -3,6 +3,7 @@
 import pytest
 from test_volunteer_plans import PlanConn
 
+from core.audit import AuditAction
 from core.authorization import Actor, resolve_teacher_scope
 from core.exceptions import AppException, ErrorCode
 from services.partc_scope import audit_scope_denials
@@ -42,4 +43,4 @@ async def test_denied_class_read_persists_audit_after_rollback(db_state, audit_f
     else:
         assert error.value.error_code == ErrorCode.FORBIDDEN_CLASS_ACCESS
         assert len(db_state.system_audit_logs) == before + 1
-        assert db_state.system_audit_logs[-1]["action_type"] == "CLASS_SCOPE_VIOLATION"
+        assert db_state.system_audit_logs[-1]["action_type"] == AuditAction.CLASS_SCOPE_VIOLATION.value
