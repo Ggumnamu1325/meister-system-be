@@ -73,3 +73,12 @@ async def test_audit_failure_rolls_back_delete(monkeypatch):
         await service.delete_submission(conn,SimpleNamespace(uuid="u",role="student",student_id=1),5,2,None)
     conn.rollback.assert_awaited_once()
     conn.commit.assert_not_awaited()
+
+
+@pytest.mark.security
+async def test_student_cannot_delete_rejected_direct_grant():
+    conn, _ = db(status=4, source="TEACHER_DIRECT")
+    with pytest.raises(AppException) as error:
+        await service.delete_submission(conn, SimpleNamespace(uuid="u", role="student", student_id=1), 5, 2, None)
+    assert error.value.error_code == ErrorCode.FORBIDDEN
+    conn.commit.assert_not_awaited()
