@@ -6,7 +6,9 @@ from datetime import datetime
 
 from asyncmy.errors import IntegrityError
 
+from core.audit import AuditAction, record_audit_log
 from core.exceptions import AppException, ErrorCode
+from core.security import revoke_all_user_tokens
 from schemas.common import KST, now_kst_iso
 from schemas.promotions import Confirmed, Prepared, Preview, Reassign, Reassigned, Reviewed, StudentView, Uploaded
 from services.calculator import copy_criteria_from_year
@@ -277,13 +279,16 @@ async def validate_teacher_mappings(cur, body):
         raise AppException(ErrorCode.VALIDATION_ERROR, "유효하지 않은 교사입니다.")
 
     # Delegations have no year column. Require an explicit decision for every current grant.
-    await cur.execute("""SELECT d.teacher_id FROM teacher_delegated_permissions d
+    await cur.execute("""SELECT d.teacher_id,d.permission_code FROM teacher_delegated_permissions d
         JOIN teachers t ON t.teachers_id=d.teacher_id LEFT JOIN users u ON t.uuid=u.uuid
         WHERE COALESCE(t.is_deleted,FALSE)=FALSE AND (t.uuid IS NULL OR (u.role=1 AND u.is_deleted=FALSE))
         FOR UPDATE""")
-    granted = {row["teacher_id"] for row in await cur.fetchall()}
-    if granted - {m.teacher_id for m in body.mappings}:
+    granted = {}
+    for row in await cur.fetchall():
+        granted.setdefault(row["teacher_id"], set()).add(row["permission_code"])
+    if granted.keys() - {m.teacher_id for m in body.mappings}:
         raise AppException(ErrorCode.VALIDATION_ERROR, "기존 위임 권한 보유자의 배정을 확인하세요.")
+    return granted
 
 
 async def reassign(conn, actor, body, ip):
@@ -301,8 +306,8 @@ async def reassign(conn, actor, body, ip):
     return Reassigned(target_year=body.target_year, reassigned_count=len(body.mappings))
 
 
-async def apply_teachers(cur, actor, target, body):
-    await validate_teacher_mappings(cur, body)
+async def apply_teachers(conn, cur, actor, target, body, ip):
+    granted = await validate_teacher_mappings(cur, body)
     # 대상 연도에서 교체되는 담임 직책만 비활성화합니다. 이전 연도 유예 심사 권한은 유지합니다.
     for m in body.mappings:
         if m.grade is not None:
@@ -316,6 +321,20 @@ async def apply_teachers(cur, actor, target, body):
             VALUES (%s,%s,%s,%s,%s) ON DUPLICATE KEY UPDATE position=%s,grade=%s,`class`=%s,is_active=TRUE""",
             (m.teacher_id, target, m.position, m.grade, m.class_num, m.position, m.grade, m.class_num),
         )
+        before = granted.get(m.teacher_id, set())
+        after = set(m.delegated_permissions)
+        if before == after:
+            continue
+        await record_audit_log(
+            conn,
+            actor=actor,
+            action_type=AuditAction.DELEGATED_PERMISSION_CHANGE,
+            target_type="teachers",
+            target_id=m.teacher_id,
+            ip_address=ip,
+            details={"year_id": target, "added": sorted(after - before), "removed": sorted(before - after)},
+            raise_on_error=True,
+        )
         await cur.execute("DELETE FROM teacher_delegated_permissions WHERE teacher_id=%s", (m.teacher_id,))
         for code in m.delegated_permissions:
             await cur.execute(
@@ -325,7 +344,15 @@ async def apply_teachers(cur, actor, target, body):
             )
 
 
-async def confirm(conn, actor, body, ip):
+async def deactivate_departing_student(cur, redis, uid, kind):
+    if not uid or kind not in {"TRANSFER_OUT", "DROP_OUT"}:
+        return False
+    await cur.execute("UPDATE users SET is_deleted=TRUE WHERE uuid=%s AND role=0", (uid,))
+    await revoke_all_user_tokens(redis, uid)
+    return True
+
+
+async def confirm(conn, actor, body, ip, *, redis):
     details = {}
     async with transaction(conn, actor, "PROMOTION_CONFIRM", body.target_year, ip, details) as cur:
         batch, source, target = await get_batch(cur, actor, body.target_year, body.roster_token)
@@ -342,9 +369,10 @@ async def confirm(conn, actor, body, ip):
         if fingerprint(people, keys) != batch["source_hash"]:
             raise AppException(ErrorCode.CONFLICT, "학적이 변경되었습니다. 명단을 다시 업로드하세요.")
         await ensure_ready(cur, target)
-        await apply_teachers(cur, actor, target, Reassign.model_validate_json(batch["teacher_mappings"]))
+        await apply_teachers(conn, cur, actor, target, Reassign.model_validate_json(batch["teacher_mappings"]), ip)
         day = datetime.now(KST).date()
         created = 0
+        details["deactivated_students"] = 0
         for item in items:
             person = people[item["student_uid"].casefold()]
             sid = person["student_id"]
@@ -370,6 +398,8 @@ async def confirm(conn, actor, body, ip):
                 retention_until=DATE_ADD(%s, INTERVAL 2 YEAR) WHERE student_id=%s""",
                 (enrollment, end, end, sid),
             )
+            if await deactivate_departing_student(cur, redis, person["uuid"], kind):
+                details["deactivated_students"] += 1
             if person["uuid"]:
                 await cur.execute(
                     """INSERT INTO notifications(recipient_uuid,category,title,message,target_type,target_id)

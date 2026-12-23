@@ -1,6 +1,5 @@
 import asyncio
 import json
-import math
 import time
 from uuid import uuid4
 
@@ -10,6 +9,8 @@ from fastapi.responses import StreamingResponse
 
 from core.exceptions import AppException, ErrorCode
 from services.accounts import as_kst
+from services.partd_dates import kst_today
+from services.partd_sessions import alive
 from services.tasks import RELEASE, status
 from services.volunteer_db import plan_database
 
@@ -42,33 +43,9 @@ class LimitedStream(StreamingResponse):
             await self.redis.eval(RELEASE, 1, key, lease)
 
 
-async def alive(actor, redis):
-    if time.time() >= (actor.exp or actor.iat + 3600):
-        return False
-    blocked, revoked, exempt = await redis.mget(
-        f"blacklist:{actor.jti}", f"user_token_revoked_at:{actor.uuid}", f"token_exempt:{actor.jti}"
-    )
-    if blocked:
-        return False
-    if revoked is None:
-        return True
-    try:
-        cutoff = float(revoked)
-        if not math.isfinite(cutoff):
-            return False
-        if cutoff < actor.iat:
-            return True
-        if exempt in ("1", b"1", None):
-            return False
-        exemption = float(exempt)
-        return math.isfinite(exemption) and exemption >= cutoff
-    except (ValueError, TypeError):
-        return False
-
-
 async def progress_events(request, actor, redis, row):
     deadline = time.monotonic() + 600
-    while time.monotonic() < deadline and not await request.is_disconnected() and await alive(actor, redis):
+    while time.monotonic() < deadline and not await request.is_disconnected() and await alive(actor, redis, request):
         task_id = row["task_id"]
         yield event(
             "progress",
@@ -106,7 +83,7 @@ async def notifications(actor, after, *, unread_only=None):
                     JOIN student_academic_records r ON r.year_id=m.year_id
                       AND r.student_id=CAST(SUBSTRING_INDEX(n.target_id,':',1) AS UNSIGNED)
                     JOIN students s ON s.student_id=r.student_id AND COALESCE(s.is_deleted,0)=0
-                      AND (s.retention_until IS NULL OR s.retention_until>=CURDATE())
+                      AND (s.retention_until IS NULL OR s.retention_until>=%s)
                     WHERE u.role=1 AND t.uuid=u.uuid AND COALESCE(t.is_deleted,0)=0 AND (
                         EXISTS (SELECT 1 FROM teacher_yearly_assignments a
                             WHERE a.teacher_id=t.teachers_id AND a.is_active=TRUE AND a.year_id=r.year_id
@@ -114,7 +91,7 @@ async def notifications(actor, after, *, unread_only=None):
                         OR EXISTS (SELECT 1 FROM teacher_delegated_permissions dp WHERE dp.teacher_id=t.teachers_id
                             AND dp.permission_code='DEMERIT_ALERT_RECEIVER'))))
                 ORDER BY n.notification_id LIMIT 100""",
-                (actor.uuid, after or 0, unread_only, actor.role_code),
+                (actor.uuid, after or 0, unread_only, actor.role_code, kst_today()),
             )
             rows = await cur.fetchall()
     except MySQLError as exc:
@@ -125,7 +102,7 @@ async def notifications(actor, after, *, unread_only=None):
 async def notification_events(request, actor, redis, after, rows):
     unread_only = after is None
     deadline = time.monotonic() + 600
-    while time.monotonic() < deadline and not await request.is_disconnected() and await alive(actor, redis):
+    while time.monotonic() < deadline and not await request.is_disconnected() and await alive(actor, redis, request):
         if not rows:
             yield ": heartbeat\n\n"
         for row in rows:

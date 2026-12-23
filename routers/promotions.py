@@ -178,4 +178,6 @@ async def confirm(
     redis: Any = Depends(get_redis),
 ) -> SrFormat[Confirmed]:
     await check_rate_limit(redis, f"rl:promotions:confirm:{actor.uuid}", limit=120, window_seconds=60)
-    return await execute(promotions.confirm(conn, actor, body, get_client_ip(request)), "진급을 확정했습니다.")
+    return await execute(
+        promotions.confirm(conn, actor, body, get_client_ip(request), redis=redis), "진급을 확정했습니다."
+    )

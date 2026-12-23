@@ -28,7 +28,8 @@ async def school_info(
 ) -> SrFormat[views.SchoolInfo]:
     await throttle(request, actor, redis, 30)
     info = await neis.school_info()
-    return SrFormat.ok(data=info, message="나이스 학교 기본 정보를 조회했습니다.")
+    async with operation(actor, get_client_ip(request), "NEIS_SCHOOL_INFO", "SCHOOL"):
+        return SrFormat.ok(data=info, message="나이스 학교 기본 정보를 조회했습니다.")
 
 
 @router.get("/neis/classes")
@@ -54,7 +55,7 @@ async def sync_students(
     request: Request, body: NeisSync, actor: Actor = Depends(require_manager), redis: Any = Depends(get_redis)
 ) -> SrFormat[views.Synced]:
     await throttle(request, actor, redis, 3)
-    data = await neis.sync_students(actor, get_client_ip(request), body, redis=redis)
+    data = await neis.sync_students(actor, get_client_ip(request), body, redis=redis, request=request)
     return SrFormat.ok(data=data, message="학생 명렬을 동기화했습니다.")
 
 
@@ -75,7 +76,7 @@ async def export_record(
         scope = await resolve_teacher_scope(scoped_actor, conn, requested_grade=grade, request=request)
         rows = await school_stats.cohort(conn, cur, target, scope["grade"], scope["class_no"])
         await school_exports.add_comments(cur, target["year_id"], scope["grade"], scope["class_no"], rows)
-    data = await school_exports.export(actor, redis, year, grade, rows, neis=True)
+    data = await school_exports.export(actor, redis, year, grade, rows, neis=True, ip=get_client_ip(request))
     return SrFormat.ok(data=data, message="생기부 검토용 파일 다운로드 티켓을 발급했습니다.")
 
 
@@ -105,7 +106,7 @@ async def export_stats(
     ) as (conn, cur):
         target = await school_year(cur, year)
         rows = await school_stats.cohort(conn, cur, target, grade)
-    data = await school_exports.export(actor, redis, year, grade, rows, format)
+    data = await school_exports.export(actor, redis, year, grade, rows, format, ip=get_client_ip(request))
     return SrFormat.ok(data=data, message="학년별 통계 파일을 생성했습니다.")
 
 

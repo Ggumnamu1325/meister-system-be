@@ -91,7 +91,7 @@ async def test_admin_workflows(mysql_conn, monkeypatch, tmp_path):
                 return response.json()["data"]
 
             current, expired_record = await call("GET", "/admin/graduates")
-            assert current["name"] == "졸업" and current["is_retention_expired"] is False
+            assert current["name"] == "졸*" and current["is_retention_expired"] is False
             assert expired_record["is_retention_expired"] is True and expired_record["name"] == "***"
             assert expired_record["final_score"] is None and expired_record["cert_status"] is None
             assert not await call("GET", "/admin/graduates?search=만료")
@@ -122,7 +122,9 @@ async def test_admin_workflows(mysql_conn, monkeypatch, tmp_path):
                 files={"file": ("s.xlsx", full_size_book(data) + b"x")},
                 data={"target_year": "2026"},
             )
-            assert (await call("GET", "/admin/users?search=학생"))["total"] == 2
+            listed = await call("GET", "/admin/users?search=학생")
+            assert listed["total"] == 2
+            assert all(r["name"] == "학*" and r["id"] == "s0*" and "***" in r["email"] for r in listed["items"])
             assert (await call("GET", "/admin/users?size=0", expected=400)) is None
             bad = excel(columns, ["t02", "추가", "new@example.org"], ["t01", "교사", "t@example.org"])
             await call("POST", "/admin/users/batch/teachers", expected=409, files={"file": ("rollback.xlsx", bad)})
@@ -241,6 +243,7 @@ async def test_admin_workflows(mysql_conn, monkeypatch, tmp_path):
             assert report["status"] == "COMPLETED" and report["fallback_used"]
             flags = await call("POST", "/ai/admin/audit-anomalies", json={"year": 2026})
             assert flags["anomaly_count"] == 2
+            assert all(r["student_name"] == "학*" for r in flags["anomalies"])
             async with mysql_conn.cursor(cursor=DictCursor) as cur:
                 await cur.execute("UPDATE submissions SET approval_stage='AWARDED' WHERE submission_id=%s", (sub,))
                 await mysql_conn.commit()
@@ -333,6 +336,9 @@ async def test_admin_workflows(mysql_conn, monkeypatch, tmp_path):
             expired = await client.get("/api/v2/auth/me", headers={"Authorization": "Bearer " + old_token})
             assert expired.status_code == 401
             async with mysql_conn.cursor(cursor=DictCursor) as cur:
+                await cur.execute("SELECT action_type FROM system_audit_logs")
+                actions = {row["action_type"] for row in await cur.fetchall()}
+                assert {"NEIS_SCHOOL_INFO", "FILE_DOWNLOAD_TICKET", "FORBIDDEN_CLASS_ACCESS"} <= actions
                 await cur.execute("SELECT details FROM system_audit_logs WHERE action_type='USER_DEACTIVATE'")
                 assert "테스트" not in (await cur.fetchone())["details"]
 
@@ -346,5 +352,32 @@ async def test_admin_workflows(mysql_conn, monkeypatch, tmp_path):
                 await call("POST", "/admin/users/batch/teachers", expected=403, files={"file": ("t.xlsx", invitation)})
                 await cur.execute("SELECT uuid FROM users WHERE id='t03'")
                 assert not await cur.fetchone()
+    finally:
+        await close_pools()
+
+
+@pytest.mark.integration
+@pytest.mark.security
+@pytest.mark.parametrize("kind", ["TRANSFER_OUT", "DROP_OUT"])
+async def test_departure_stops_sessions(mysql_conn, kind):
+    from contextlib import aclosing
+
+    from core.database import get_redis
+    from services.promotions import deactivate_departing_student
+
+    if not get_settings().DATABASE_NAME.startswith("partd_test_"):
+        pytest.skip("Requires a disposable partd_test_* schema")
+    uid = str(uuid4())
+    try:
+        async with mysql_conn.cursor() as cur, aclosing(get_redis()) as pool:
+            redis = await anext(pool)
+            await cur.execute("INSERT INTO users(uuid,id,password,role) VALUES (%s,%s,'unused',0)", (uid, uid))
+            await redis.sadd(f"user_refresh_jtis:{uid}", "test")
+            await redis.setex(f"refresh_token:{uid}:test", 60, "test")
+            assert await deactivate_departing_student(cur, redis, uid, kind)
+            await cur.execute("SELECT is_deleted FROM users WHERE uuid=%s", (uid,))
+            assert (await cur.fetchone())[0] == 1
+            assert await redis.get(f"user_token_revoked_at:{uid}")
+            assert await redis.get(f"refresh_token:{uid}:test") is None
     finally:
         await close_pools()

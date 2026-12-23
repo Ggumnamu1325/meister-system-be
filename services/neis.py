@@ -127,6 +127,6 @@ def roster(year):
         raise AppException(ErrorCode.SERVICE_UNAVAILABLE) from None
 
 
-async def sync_students(actor, ip, body, progress=None, *, redis):
+async def sync_students(actor, ip, body, progress=None, *, redis, request):
     data = decode_xlsx(body.roster_base64) if body.roster_base64 else await asyncio.to_thread(roster, body.year)
-    return await import_accounts(actor, ip, data, body.year, body, progress, redis=redis)
+    return await import_accounts(actor, ip, data, body.year, body, progress, redis=redis, request=request)

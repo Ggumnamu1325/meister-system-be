@@ -36,7 +36,7 @@ async def reserve(redis, task_id):
     raise AppException(ErrorCode.SERVICE_UNAVAILABLE, "처리 중인 작업이 많습니다. 잠시 후 다시 시도하세요.")
 
 
-async def enqueue(actor, redis, ip, body, background):
+async def enqueue(actor, redis, ip, body, background, *, request):
     authorize_task(actor, body)
     task_id = str(uuid4())
     slot = await reserve(redis, task_id)
@@ -46,30 +46,36 @@ async def enqueue(actor, redis, ip, body, background):
                 "INSERT INTO batch_tasks(task_id,task_type,created_by_uuid) VALUES(%s,%s,%s)",
                 (task_id, body.task_type, actor.uuid),
             )
-        background.add_task(run, actor, redis, ip, body, task_id, slot)
+        background.add_task(run, actor, redis, ip, body, task_id, slot, request=request)
     except BaseException:
         await redis.eval(RELEASE, 1, slot, task_id)
         raise
     return {"task_id": task_id, "task_type": body.task_type, "status": "QUEUED", "created_at": now_kst_iso()}
 
 
-async def execute(actor, redis, ip, body, progress):
+async def execute(actor, redis, ip, body, progress, *, request):
     payload = body.payload
     if isinstance(body, ExcelTask):
         if isinstance(payload, ImportConfirm):
             async with plan_database() as conn:
-                return (await volunteer_imports.confirm(conn, actor, payload, redis)).applied_count
+                return (await volunteer_imports.confirm(conn, actor, payload, redis, request=request)).applied_count
         result = await import_accounts(
-            actor, ip, neis.decode_xlsx(payload.file_base64), payload.target_year, progress=progress, redis=redis
+            actor,
+            ip,
+            neis.decode_xlsx(payload.file_base64),
+            payload.target_year,
+            progress=progress,
+            redis=redis,
+            request=request,
         )
         return result["created_count"]
     if isinstance(body, NeisTask):
-        return (await neis.sync_students(actor, ip, payload, progress, redis=redis))["synced_count"]
+        return (await neis.sync_students(actor, ip, payload, progress, redis=redis, request=request))["synced_count"]
     if isinstance(body, ScoreTask):
         return (await school_stats.recalculate(actor, ip, payload, progress))["recalculated_count"]
     if isinstance(body, PromotionTask):
         async with plan_database() as conn:
-            result = await promotions.confirm(conn, actor, payload, ip)
+            result = await promotions.confirm(conn, actor, payload, ip, redis=redis)
         return result.promoted_count + result.graduated_count
     if isinstance(body, StorageTask):
         age = payload.grace_period_hours * 3600 if payload.grace_period_hours else payload.max_age_seconds
@@ -79,7 +85,7 @@ async def execute(actor, redis, ip, body, progress):
     raise AppException(ErrorCode.VALIDATION_ERROR)
 
 
-async def run(actor, redis, ip, body, task_id, slot):
+async def run(actor, redis, ip, body, task_id, slot, *, request):
     async def progress(done, total):
         await redis.setex(f"batch:progress:{task_id}", LEASE_SECONDS, f"{done}:{total}")
 
@@ -89,7 +95,7 @@ async def run(actor, redis, ip, body, task_id, slot):
     try:
         async with asyncio.timeout(600):
             async with operation(actor, ip, "TASK_START", "BATCH", task_id) as (conn, cur):
-                current = await authenticate_bearer_token(token=actor.token, conn=conn, redis=redis)
+                current = await authenticate_bearer_token(token=actor.token, conn=conn, redis=redis, request=request)
                 authorize_task(current, body)
                 await cur.execute(
                     """UPDATE batch_tasks SET status='PROCESSING' WHERE task_id=%s
@@ -99,7 +105,7 @@ async def run(actor, redis, ip, body, task_id, slot):
                 if cur.rowcount != 1:
                     raise AppException(ErrorCode.CONFLICT)
             claimed = True
-            count = await execute(current, redis, ip, body, progress)
+            count = await execute(current, redis, ip, body, progress, request=request)
             failed = False
     except (AppException, MySQLError, TimeoutError, OSError, ValueError):
         # Never publish exception text, uploaded data or credentials in job status.

@@ -4,6 +4,7 @@ from time import monotonic
 
 from core.exceptions import AppException, ErrorCode
 from services.operations import operation, school_year
+from services.partd_dates import kst_today
 from services.student_annual_status import annual_status
 from services.thresholds import load_thresholds
 
@@ -52,9 +53,9 @@ async def cohort(conn, cur, year, grade=None, class_no=None, progress=None):
         FROM students s JOIN student_academic_records r ON r.student_id=s.student_id
         WHERE r.year_id=%s AND (%s IS NULL OR r.grade=%s) AND (%s IS NULL OR r.class=%s)
         AND r.record_status NOT IN ('TRANSFERRED_OUT','DROPPED_OUT','LEAVE')
-        AND COALESCE(s.is_deleted,0)=0 AND (s.retention_until IS NULL OR s.retention_until>=CURDATE())
+        AND COALESCE(s.is_deleted,0)=0 AND (s.retention_until IS NULL OR s.retention_until>=%s)
         ORDER BY r.grade,r.class,r.number,s.student_id""",
-        (year_id, grade, grade, class_no, class_no),
+        (year_id, grade, grade, class_no, class_no, kst_today()),
     )
     students = await cur.fetchall()
     if not students:
@@ -134,11 +135,11 @@ async def correct_scores(cur, year_id, grade, actor):
         LEFT JOIN monthly_evaluation_closures m ON m.year_id=r.year_id AND m.grade=r.grade
            AND m.eval_month=MONTH(b.activity_date)
         WHERE r.year_id=%s AND (%s IS NULL OR r.grade=%s) AND COALESCE(b.is_deleted,0)=0
-        AND COALESCE(s.is_deleted,0)=0 AND (s.retention_until IS NULL OR s.retention_until>=CURDATE()) AND s.enrollment_status IN ('ENROLLED','RETAINED')
+        AND COALESCE(s.is_deleted,0)=0 AND (s.retention_until IS NULL OR s.retention_until>=%s) AND s.enrollment_status IN ('ENROLLED','RETAINED')
         AND r.record_status NOT IN ('TRANSFERRED_OUT','DROPPED_OUT','LEAVE')
         AND i.is_active=TRUE AND b.status_code IN (3,7,8) AND (b.granted_score>i.max_score OR b.granted_score<0)
         ORDER BY b.submission_id FOR UPDATE""",
-        (year_id, grade, grade),
+        (year_id, grade, grade, kst_today()),
     )
     anomalies = await cur.fetchall()
     for row in anomalies:

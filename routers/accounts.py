@@ -32,7 +32,9 @@ async def graduates(
     search: Search = None,
     page: views.Page = Depends(),
     actor: Actor = Depends(require_manager),
+    redis: Any = Depends(get_redis),
 ) -> SrFormat[list[views.Graduate]]:
+    await throttle(request, actor, redis, 30)
     async with operation(actor, get_client_ip(request), "GRADUATES_LIST", "STUDENT", graduation_year) as (_, cur):
         total, items = await accounts.graduates(cur, graduation_year, search, page)
     return SrFormat.ok(
@@ -50,7 +52,9 @@ async def users(
     search: Search = None,
     page: views.Page = Depends(),
     actor: Actor = Depends(require_manager),
+    redis: Any = Depends(get_redis),
 ) -> SrFormat[views.UserPage]:
+    await throttle(request, actor, redis, 30)
     async with operation(actor, get_client_ip(request), "USER_LIST", "USER") as (_, cur):
         total, items = await accounts.users(cur, role, is_deleted, search, page)
     return SrFormat.ok(
@@ -78,7 +82,7 @@ async def upload(request, actor, redis, student):
             data = await upload_file.read(MAX_BYTES + 1)
     except (StarletteHTTPException, MultiPartException, FormParserError, ValidationError) as exc:
         raise AppException(ErrorCode.VALIDATION_ERROR) from exc
-    result = await import_accounts(actor, get_client_ip(request), data, year, redis=redis)
+    result = await import_accounts(actor, get_client_ip(request), data, year, redis=redis, request=request)
     return SrFormat.ok(data=result, message="명단 일괄 등록을 완료했습니다.")
 
 
@@ -104,6 +108,7 @@ async def deactivate(
     actor: Actor = Depends(require_manager),
     redis: Any = Depends(get_redis),
 ) -> SrFormat[views.Deactivated]:
+    await throttle(request, actor, redis)
     data = await accounts.change_state(actor, get_client_ip(request), redis, str(user_uuid), body.reason)
     return SrFormat.ok(data=data, message="사용자 계정을 비활성화했습니다.")
 
@@ -112,6 +117,7 @@ async def deactivate(
 async def restore(
     request: Request, user_uuid: UUID, actor: Actor = Depends(require_manager), redis: Any = Depends(get_redis)
 ) -> SrFormat[views.AccountState]:
+    await throttle(request, actor, redis)
     data = await accounts.change_state(actor, get_client_ip(request), redis, str(user_uuid))
     return SrFormat.ok(data=data, message="사용자 계정을 복구했습니다.")
 
@@ -138,7 +144,9 @@ async def list_invitations(
     role: InviteRole | None = None,
     page: views.Page = Depends(),
     actor: Actor = Depends(require_manager),
+    redis: Any = Depends(get_redis),
 ) -> SrFormat[list[views.InvitationInfo]]:
+    await throttle(request, actor, redis, 30)
     async with operation(actor, get_client_ip(request), "INVITATION_LIST", "INVITATION") as (_, cur):
         total, items = await accounts.invitations(cur, role, page)
     return SrFormat.ok(
@@ -148,8 +156,12 @@ async def list_invitations(
 
 @router.delete("/users/invitations/{code}")
 async def revoke_invitation(
-    request: Request, code: Annotated[str, Path(min_length=3, max_length=64)], actor: Actor = Depends(require_manager)
+    request: Request,
+    code: Annotated[str, Path(min_length=3, max_length=64)],
+    actor: Actor = Depends(require_manager),
+    redis: Any = Depends(get_redis),
 ) -> SrFormat[views.Revoked]:
+    await throttle(request, actor, redis)
     async with operation(actor, get_client_ip(request), "INVITATION_REVOKE", "INVITATION") as (_, cur):
         data = await accounts.revoke(cur, code)
     return SrFormat.ok(data=data, message="초대 코드를 폐기했습니다.")
