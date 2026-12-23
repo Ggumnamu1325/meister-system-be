@@ -8,7 +8,7 @@ from asyncmy.errors import MySQLError
 from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials
 
-from core.audit import record_audit_log
+from core.audit import AuditAction, record_audit_log
 from core.authorization import Actor, _require_access_credentials, get_current_user, require_roles
 from core.database import get_redis
 from core.exceptions import AppException, ErrorCode
@@ -76,7 +76,7 @@ async def operation(actor, ip, action, kind, target=None, details=None):
                 await record_audit_log(
                     log_conn,
                     actor=actor,
-                    action_type="CLASS_SCOPE_VIOLATION",
+                    action_type=AuditAction.CLASS_SCOPE_VIOLATION.value,
                     target_type=kind,
                     target_id=target,
                     details={"operation": action},

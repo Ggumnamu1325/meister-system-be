@@ -151,7 +151,7 @@ async def place_student(cur, row, year, year_id, pw, sync):
     return int(not current)
 
 
-async def import_accounts(actor, ip, data, year=None, sync=None, progress=None, *, redis):
+async def import_accounts(actor, ip, data, year=None, sync=None, progress=None, *, redis, request):
     student = year is not None
     rows = await run_in_threadpool(parse_accounts, data, student)
     known = set()
@@ -181,7 +181,7 @@ async def import_accounts(actor, ip, data, year=None, sync=None, progress=None, 
         conn,
         cur,
     ):
-        current = await authenticate_bearer_token(token=actor.token, conn=conn, redis=redis)
+        current = await authenticate_bearer_token(token=actor.token, conn=conn, redis=redis, request=request)
         await require_admin(actor=current)
         if current.uuid != actor.uuid:
             raise AppException(ErrorCode.FORBIDDEN)

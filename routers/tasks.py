@@ -13,6 +13,7 @@ from schemas.common import SrFormat
 from schemas.tasks import Task
 from services import streams, tasks
 from services.operations import get_current_operator, require_school_staff, throttle
+from services.partd_sessions import alive
 from services.volunteer_db import plan_database
 
 router = APIRouter(tags=["Part D - Admin Ops & AI"])
@@ -29,9 +30,12 @@ async def get_current_stream_actor(
     if not ticket and not credentials:
         raise AppException(ErrorCode.UNAUTHORIZED)
     async with plan_database() as conn:
-        return await get_current_user_with_query_token(
+        actor = await get_current_user_with_query_token(
             request=request, ticket=ticket, token=None, credentials=credentials, conn=conn, redis=redis
         )
+    if not await alive(actor, redis, request):
+        raise AppException(ErrorCode.UNAUTHORIZED)
+    return actor
 
 
 @router.post("/batch/tasks", status_code=202)
@@ -43,7 +47,7 @@ async def create_batch(
     redis: Any = Depends(get_redis),
 ) -> SrFormat[views.CreatedTask]:
     await throttle(request, actor, redis, 6)
-    data = await tasks.enqueue(actor, redis, get_client_ip(request), body, background)
+    data = await tasks.enqueue(actor, redis, get_client_ip(request), body, background, request=request)
     return SrFormat.ok(data=data, message="배치 작업을 등록했습니다.", status_code=202)
 
 

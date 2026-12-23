@@ -2,6 +2,7 @@ import json
 import re
 from io import BytesIO
 from pathlib import Path
+from time import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -107,10 +108,10 @@ async def test_slot_exhaustion_and_logout(redis_wrapper):
     with pytest.raises(AppException) as err:
         await tasks.reserve(redis_wrapper, "overflow")
     assert err.value.error_code == ErrorCode.SERVICE_UNAVAILABLE
-    actor = SimpleNamespace(jti="xyz", uuid="a", exp=4102444800, iat=1)
-    assert await streams.alive(actor, redis_wrapper)
+    actor = SimpleNamespace(jti="xyz", uuid="a", role="student", exp=4102444800, iat=time())
+    assert await streams.alive(actor, redis_wrapper, None)
     await redis_wrapper.setex("blacklist:xyz", 60, "1")
-    assert not await streams.alive(actor, redis_wrapper)
+    assert not await streams.alive(actor, redis_wrapper, None)
 
 
 @pytest.mark.security
@@ -236,18 +237,19 @@ async def test_role_isolation_and_fail_closed(monkeypatch, db_conn, redis_wrappe
 
 @pytest.mark.security
 async def test_stream_lease_and_revocation(redis_wrapper):
-    actor = SimpleNamespace(uuid="viewer", jti="test", iat=42, exp=4102444800)
+    actor = SimpleNamespace(uuid="viewer", role="student", jti="test", iat=42, exp=4102444800)
     for i in range(4):
         await redis_wrapper.setex(f"partd:sse:viewer:{i}", 600, "busy")
     response = streams.LimitedStream(iter(()), actor, redis_wrapper)
     with pytest.raises(AppException) as error:
         await response({}, AsyncMock(), AsyncMock())
     assert error.value.error_code == ErrorCode.RATE_LIMIT_EXCEEDED
+    await redis_wrapper.setex("session_last_active:test", 60, str(time()))
     for timestamp in ("bad", "NaN", "42"):
         await redis_wrapper.setex("user_token_revoked_at:viewer", 60, timestamp)
-        assert not await streams.alive(actor, redis_wrapper)
+        assert not await streams.alive(actor, redis_wrapper, None)
     await redis_wrapper.setex("token_exempt:test", 60, "42")
-    assert await streams.alive(actor, redis_wrapper)
+    assert await streams.alive(actor, redis_wrapper, None)
 
 
 @pytest.mark.security
@@ -277,9 +279,14 @@ async def test_no_export_left_on_ticket_failure(monkeypatch, tmp_path):
     monkeypatch.setattr(
         school_exports, "create_download_ticket", AsyncMock(side_effect=AppException(ErrorCode.SERVICE_UNAVAILABLE))
     )
+    from contextlib import nullcontext
+
+    monkeypatch.setattr(school_exports, "operation", lambda *args: nullcontext())
     for fmt in ("csv", "xlsx"):
         with pytest.raises(AppException) as err:
-            await school_exports.export(SimpleNamespace(uuid="u", role="admin"), None, 2026, None, [], fmt)
+            await school_exports.export(
+                SimpleNamespace(uuid="u", id="admin", role="admin"), None, 2026, None, [], fmt, ip="127.0.0.1"
+            )
         assert err.value.error_code == ErrorCode.SERVICE_UNAVAILABLE
     assert not any(p.is_file() for p in tmp_path.rglob("*"))
 

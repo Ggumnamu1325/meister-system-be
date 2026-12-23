@@ -8,10 +8,13 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 
+from core.audit import AuditAction
 from core.exceptions import AppException, ErrorCode
 from core.security import create_download_ticket
 from core.security_utils import sanitize_excel_row
 from core.storage import delete_upload_files_safely, save_upload_file, validate_file_path_under_root
+from services.operations import operation
+from services.partd_sessions import bind_export_session
 from services.school_stats import overview
 
 
@@ -125,7 +128,7 @@ def render(rows, fmt):
     return buf.getvalue()
 
 
-async def export(actor, redis, year, grade, students, fmt="xlsx", neis=False):
+async def export(actor, redis, year, grade, students, fmt="xlsx", neis=False, *, ip):
     rows = school_records(year, students) if neis else stats_rows(year, students)
     content = await run_in_threadpool(render, rows, fmt)
     # The upload allowlist accepts UTF-8 text only as .txt. CSV is generated server-side.
@@ -140,7 +143,12 @@ async def export(actor, redis, year, grade, students, fmt="xlsx", neis=False):
             csv_path = path.removesuffix(".txt") + ".csv"
             await run_in_threadpool(validate_file_path_under_root(path).rename, validate_file_path_under_root(csv_path))
             path = csv_path
-        ticket = await create_download_ticket(redis, actor.uuid, actor.role, path, ttl_seconds=60)
+        reason = "NEIS_EXPORT" if neis else "STATS_EXPORT"
+        async with operation(actor, ip, AuditAction.FILE_DOWNLOAD_TICKET.value, "uploads", path, {"reason": reason}):
+            ticket = await create_download_ticket(
+                redis, actor.uuid, actor.role, path, ttl_seconds=60, actor_id=actor.id, reason=reason
+            )
+            await bind_export_session(redis, ticket, actor)
         issued = True
     except OSError as exc:
         raise AppException(ErrorCode.SERVICE_UNAVAILABLE) from exc

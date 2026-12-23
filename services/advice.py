@@ -5,6 +5,7 @@ from core.exceptions import AppException, ErrorCode
 from services.advice_provider import topics
 from services.calculator import calculate_recommended_score
 from services.operations import operation
+from services.partd_dates import kst_today
 
 
 async def candidates(cur, year_id, grade):
@@ -73,8 +74,8 @@ async def eligible_student(cur, student_id, year_id):
         WHERE r.student_id=%s AND r.year_id=%s AND COALESCE(s.is_deleted,0)=0
           AND COALESCE(u.is_deleted,0)=0 AND s.enrollment_status IN ('ENROLLED','RETAINED')
           AND r.record_status IN ('ACTIVE','RETAINED','TRANSFERRED_IN')
-          AND (s.retention_until IS NULL OR s.retention_until>=CURDATE()) FOR SHARE""",
-        (student_id, year_id),
+          AND (s.retention_until IS NULL OR s.retention_until>=%s) FOR SHARE""",
+        (student_id, year_id, kst_today()),
     )
     row = await cur.fetchone()
     if not row:
@@ -94,9 +95,9 @@ async def draft(cur, sid, actor):
             AND r.year_id=COALESCE(b.activity_year_id,a.year_id)
         JOIN teacher_yearly_assignments t ON t.year_id=r.year_id AND t.grade=r.grade AND t.class=r.class
             AND t.is_active=TRUE AND t.position IN ('정담임','부담임')
-        WHERE b.submission_id=%s AND t.teacher_id=%s AND (s.retention_until IS NULL OR s.retention_until>=CURDATE())
+        WHERE b.submission_id=%s AND t.teacher_id=%s AND (s.retention_until IS NULL OR s.retention_until>=%s)
         AND COALESCE(b.is_deleted,0)=0 FOR SHARE""",
-        (sid, actor.teachers_id),
+        (sid, actor.teachers_id, kst_today()),
     )
     sub = await cur.fetchone()
     if not sub:
@@ -180,9 +181,9 @@ async def volunteer_totals(cur, year_id, sid=None, grade=None, class_no=None):
         WHERE r.year_id=%s AND (%s IS NULL OR r.grade=%s) AND (%s IS NULL OR r.class=%s)
         AND (%s IS NULL OR r.student_id=%s) AND COALESCE(s.is_deleted,0)=0
         AND r.record_status IN ('ACTIVE','RETAINED','TRANSFERRED_IN')
-        AND (s.retention_until IS NULL OR s.retention_until>=CURDATE())
+        AND (s.retention_until IS NULL OR s.retention_until>=%s)
         AND s.enrollment_status IN ('ENROLLED','RETAINED') GROUP BY s.student_id,s.name ORDER BY s.student_id""",
-        (year_id, grade, grade, class_no, class_no, sid, sid),
+        (year_id, grade, grade, class_no, class_no, sid, sid, kst_today()),
     )
     rows = await cur.fetchall()
     for row in rows:

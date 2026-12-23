@@ -20,6 +20,9 @@ def _redact(value):
     if not isinstance(value, (str, URL)):
         return value
     raw = str(value)
+    # Leave already sanitized URLs and unrelated log arguments unchanged.
+    if "?" not in raw and _INVITATIONS not in raw:
+        return value
     if any(path in raw for path in _PRIVATE_PATHS):
         clean = raw.partition("?")[0]
         if _INVITATIONS in clean:
@@ -35,8 +38,10 @@ class OperationLogFilter(logging.Filter):
         return True
 
 
+_REQUEST_FILTER = OperationLogFilter()
+
+
 def protect_request_logs():
     for name in ("httpx", "uvicorn.access", "meister.middleware"):
         logger = logging.getLogger(name)
-        if not any(isinstance(f, OperationLogFilter) for f in logger.filters):
-            logger.addFilter(OperationLogFilter())
+        logger.addFilter(_REQUEST_FILTER)

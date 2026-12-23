@@ -16,7 +16,7 @@ from services.criteria_seed import seed
 
 
 @pytest.mark.integration
-async def test_promotion_flow(mysql_conn, monkeypatch):
+async def test_promotion_flow(mysql_conn, monkeypatch, redis_wrapper):
     if not get_settings().DATABASE_NAME.startswith("promotion_test_"):
         pytest.skip("Requires a disposable promotion_test_* schema. This test commits.")
     actor = SimpleNamespace(uuid="admin-33", role="admin", name="관리자", id="admin")
@@ -135,7 +135,7 @@ async def test_promotion_flow(mysql_conn, monkeypatch):
         await cur.execute("DELETE FROM teacher_delegated_permissions WHERE teacher_id=%s", (previous,))
     await promotions.reassign(*args, mapping, None)
     with pytest.raises(AppException) as incomplete:
-        await promotions.confirm(*args, body, None)
+        await promotions.confirm(*args, body, None, redis=redis_wrapper)
     assert incomplete.value.status_code == 400
     await promotions.review(
         *args, graduate, Review(roster_token=body.roster_token, enrollment_status="GRADUATED"), None
@@ -146,13 +146,13 @@ async def test_promotion_flow(mysql_conn, monkeypatch):
         assert set(await cur.fetchall()) == {("students", str(s)) for s in (graduate, newcomer)}
         await cur.execute("UPDATE student_academic_records SET number=2 WHERE student_id=%s", (graduate,))
     with pytest.raises(AppException) as changed:
-        await promotions.confirm(*args, body, None)
+        await promotions.confirm(*args, body, None, redis=redis_wrapper)
     assert changed.value.status_code == 409
     async with mysql_conn.cursor() as cur:
         await cur.execute("UPDATE student_academic_records SET number=1 WHERE student_id=%s", (graduate,))
         await cur.execute(grant, (previous, actor.uuid))
     with pytest.raises(AppException) as changed_grants:
-        await promotions.confirm(*args, body, None)
+        await promotions.confirm(*args, body, None, redis=redis_wrapper)
     assert changed_grants.value.status_code == 400
     async with mysql_conn.cursor() as cur:
         await cur.execute("SELECT teacher_id FROM teacher_delegated_permissions")
@@ -160,13 +160,13 @@ async def test_promotion_flow(mysql_conn, monkeypatch):
         await cur.execute("DELETE FROM teacher_delegated_permissions WHERE teacher_id=%s", (previous,))
         await cur.execute("UPDATE area_grade_thresholds SET b_threshold_pct=80 WHERE year_id=%s", (target,))
     with pytest.raises(AppException) as invalid:
-        await promotions.confirm(*args, body, None)
+        await promotions.confirm(*args, body, None, redis=redis_wrapper)
     assert invalid.value.status_code == 409
     async with mysql_conn.cursor() as cur:
         await cur.execute("UPDATE area_grade_thresholds SET b_threshold_pct=70 WHERE year_id=%s", (target,))
         await cur.execute("UPDATE submissions SET status_code=6 WHERE student_id=%s", (graduate,))
     with pytest.raises(AppException) as pending:
-        await promotions.confirm(*args, body, None)
+        await promotions.confirm(*args, body, None, redis=redis_wrapper)
     assert pending.value.status_code == 409
     async with mysql_conn.cursor() as cur:
         await cur.execute("SELECT COUNT(*) FROM student_academic_records WHERE year_id=%s", (target,))
@@ -179,7 +179,7 @@ async def test_promotion_flow(mysql_conn, monkeypatch):
             (graduate, year),
         )
     with pytest.raises(AppException) as unreviewed_hours:
-        await promotions.confirm(*args, body, None)
+        await promotions.confirm(*args, body, None, redis=redis_wrapper)
     assert unreviewed_hours.value.status_code == 409
     async with mysql_conn.cursor() as cur:
         await cur.execute(
@@ -188,7 +188,7 @@ async def test_promotion_flow(mysql_conn, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(promotion_db, "record_audit_log", AsyncMock(side_effect=RuntimeError("audit unavailable")))
         with pytest.raises(RuntimeError, match="audit unavailable"):
-            await promotions.confirm(*args, body, None)
+            await promotions.confirm(*args, body, None, redis=redis_wrapper)
     async with mysql_conn.cursor() as cur:
         await cur.execute("SELECT COUNT(*) FROM teacher_yearly_assignments")
         assert (await cur.fetchone())[0] == 0
@@ -217,7 +217,9 @@ async def test_promotion_flow(mysql_conn, monkeypatch):
     )
     try:
         outcomes = await asyncio.gather(
-            promotions.confirm(*args, body, None), promotions.confirm(other, actor, body, None), return_exceptions=True
+            promotions.confirm(*args, body, None, redis=redis_wrapper),
+            promotions.confirm(other, actor, body, None, redis=redis_wrapper),
+            return_exceptions=True,
         )
     finally:
         other.close()
@@ -226,7 +228,7 @@ async def test_promotion_flow(mysql_conn, monkeypatch):
     result = next(r for r in outcomes if not isinstance(r, BaseException))
     assert result.academic_records_created == 2 and result.graduated_count == 1
     with pytest.raises(AppException) as repeated:
-        await promotions.confirm(*args, body, None)
+        await promotions.confirm(*args, body, None, redis=redis_wrapper)
     assert repeated.value.status_code == 409
     async with mysql_conn.cursor() as cur:
         await cur.execute("SELECT year FROM academic_years WHERE status='ACTIVE'")
@@ -244,6 +246,8 @@ async def test_promotion_flow(mysql_conn, monkeypatch):
             "SELECT total_score,cert_grade FROM student_certification_snapshots WHERE finalized_at IS NOT NULL"
         )
         assert await cur.fetchone() == (20, "미달성")
+        await cur.execute("SELECT COUNT(*) FROM system_audit_logs WHERE action_type='DELEGATED_PERMISSION_CHANGE'")
+        assert (await cur.fetchone())[0] == 1
         await cur.execute("SELECT permission_code FROM teacher_delegated_permissions")
         assert (await cur.fetchone())[0] == "EXCEL_UPLOAD"
         await cur.execute("SELECT COUNT(*) FROM notifications WHERE category='PROMOTION'")

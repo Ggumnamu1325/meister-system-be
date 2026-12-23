@@ -1,7 +1,14 @@
 """Deterministic flags for manual review. No automatic sanctions or grade changes."""
 
+from core.exceptions import AppException, ErrorCode
+from core.security_utils import mask_name
+from services.partd_dates import kst_today
+
+MAX_ROWS = 10000
+
 
 async def audit(cur, year_id, body):
+    today = kst_today()
     await cur.execute(
         """SELECT b.submission_id,s.name student_name,i.name item_name,t.name reviewer_name,
         i.max_score,b.granted_score,i.is_active,b.status_code,
@@ -14,11 +21,13 @@ async def audit(cur, year_id, body):
         JOIN certification_areas a ON a.area_id=i.area_id JOIN students s ON s.student_id=b.student_id
         LEFT JOIN teachers t ON t.teachers_id=b.reviewer_id
         WHERE COALESCE(b.activity_year_id,a.year_id)=%s AND COALESCE(b.is_deleted,0)=0
-        AND COALESCE(s.is_deleted,0)=0 AND (s.retention_until IS NULL OR s.retention_until>=CURDATE())
-        ORDER BY b.submission_id""",
-        (year_id,),
+        AND COALESCE(s.is_deleted,0)=0 AND (s.retention_until IS NULL OR s.retention_until>=%s)
+        ORDER BY b.submission_id LIMIT %s""",
+        (year_id, today, MAX_ROWS + 1),
     )
     rows = await cur.fetchall()
+    if len(rows) > MAX_ROWS:
+        raise AppException(ErrorCode.VALIDATION_ERROR, "분석 가능 건수를 초과했습니다.")
     flags = []
 
     def flag(row, kind, confidence, reason):
@@ -27,10 +36,10 @@ async def audit(cur, year_id, body):
                 {
                     "type": kind,
                     "submission_id": row["submission_id"],
-                    "student_name": row["student_name"],
+                    "student_name": mask_name(row["student_name"]),
                     "item_name": row["item_name"],
                     "reason": reason,
-                    "reviewer_name": row["reviewer_name"],
+                    "reviewer_name": mask_name(row["reviewer_name"]) if row["reviewer_name"] else None,
                     "confidence": confidence,
                 }
             )
@@ -50,12 +59,14 @@ async def audit(cur, year_id, body):
         """SELECT NULL submission_id,s.name student_name,'상벌점' item_name,t.name reviewer_name
         FROM merits m JOIN students s ON m.student_id=s.student_id JOIN teachers t ON t.teachers_id=m.teachers_id
         WHERE m.year_id=%s AND COALESCE(m.is_deleted,0)=0 AND COALESCE(s.is_deleted,0)=0
-        AND (s.retention_until IS NULL OR s.retention_until>=CURDATE())
+        AND (s.retention_until IS NULL OR s.retention_until>=%s)
         GROUP BY m.student_id,s.name,m.teachers_id,t.name,m.type,m.occurred_at
-        HAVING COUNT(*)>=2 AND SUM(ABS(m.points))>=20 ORDER BY m.student_id,m.teachers_id,m.occurred_at""",
-        (year_id,),
+        HAVING COUNT(*)>=2 AND SUM(ABS(m.points))>=20 ORDER BY m.student_id,m.teachers_id,m.occurred_at,m.type LIMIT %s""",
+        (year_id, today, MAX_ROWS + 1),
     )
     groups = await cur.fetchall()
+    if len(groups) > MAX_ROWS:
+        raise AppException(ErrorCode.VALIDATION_ERROR, "분석 가능 건수를 초과했습니다.")
     for group in groups:
         flag(
             group,

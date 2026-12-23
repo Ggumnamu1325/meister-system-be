@@ -27,6 +27,7 @@ from core.security import (
 from core.storage import delete_upload_files_safely, open_download_stream, save_upload_file
 from schemas.auth import UploadFileResponse, UploadTicketRequest, UploadTicketResponse
 from schemas.common import SrFormat
+from services.partd_sessions import bind_export_session, verify_export_session
 
 
 class UploadGuardRoute(APIRoute):
@@ -83,7 +84,9 @@ return nxt
 async def upload_file(
     request: Request,
     file: UploadFile = File(..., description="업로드할 파일 (최대 50MB, 19종 확장자 및 매직바이트 검증)"),
-    category: str = Form(default="submissions", description="업로드 도메인 (submissions | volunteer_plans | volunteer_records)"),
+    category: str = Form(
+        default="submissions", description="업로드 도메인 (submissions | volunteer_plans | volunteer_records)"
+    ),
     actor: Actor = Depends(get_current_user),
     conn: Any = Depends(get_db),
     redis: StrictRedisWrapper = Depends(get_redis),
@@ -169,6 +172,8 @@ async def issue_upload_ticket(
         actor_id=actor.id,
         reason=req.reason,
     )
+    if clean_rel.startswith("exports/"):
+        await bind_export_session(redis, ticket, actor)
     await record_audit_log(
         conn,
         actor=actor,
@@ -200,6 +205,8 @@ async def download_with_ticket(
     client_ip = get_client_ip(request)
     await check_rate_limit(redis, f"rl:upload_download:{client_ip}", limit=120, window_seconds=60)
     ticket_data = await consume_download_ticket(redis, ticket, file_path)
+    if ticket_data["file_path"].startswith("exports/"):
+        await verify_export_session(redis, ticket, ticket_data, request)
     await record_audit_log(
         conn,
         actor={
