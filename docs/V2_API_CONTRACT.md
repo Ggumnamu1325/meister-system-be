@@ -2786,7 +2786,7 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
 
 ### [TCH-05] 3학년 1학기 특정 월별 평가 차수 마감 확정
 - **Method & Path**: `POST /api/v2/teachers/evaluations/monthly/close`
-- **인가(RBAC)**: 관리자(`admin`), 관리자가 지정한 교사
+- **인가(RBAC)**: 관리자(`admin`). 지정 교사 위임은 권한 코드 정의 후 확장한다.
 - **Request Body Example**:
   ```json
   {

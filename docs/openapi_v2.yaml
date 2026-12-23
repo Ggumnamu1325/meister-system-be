@@ -6792,7 +6792,7 @@ paths:
     post:
       tags: *id005
       summary: 3학년 1학기 특정 월별 평가 차수 마감 확정
-      description: 관리자(admin) 또는 관리자가 지정한 교사가 특정 월(3~7월)의 평가를 최종 마감 처리합니다. 마감 후 해당 월 건 수정
+      description: 관리자(admin)가 특정 월(3~7월)의 평가를 최종 마감 처리합니다. 마감 후 해당 월 건 수정
         시 409 CONFLICT가 반환됩니다.
       requestBody:
         required: true
