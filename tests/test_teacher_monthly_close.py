@@ -55,3 +55,10 @@ async def test_audit_failure_rolls_back(monkeypatch):
         await call(conn)
     conn.rollback.assert_awaited_once()
     conn.commit.assert_not_awaited()
+
+
+def test_request_rejects_extra_fields():
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        route.MonthlyCloseRequest(year=2026, month=4, extra_field=True)
