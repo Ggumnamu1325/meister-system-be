@@ -49,6 +49,8 @@ class AuditAction(StrEnum):
     AUDIT_LOG_VIEW = "AUDIT_LOG_VIEW"
     ADMIN_IP_DENIED = "ADMIN_IP_DENIED"
     SESSION_IDLE_TIMEOUT = "SESSION_IDLE_TIMEOUT"
+    SSE_TICKET_ISSUE = "SSE_TICKET_ISSUE"
+    ADMIN_REGISTER_FAILED = "ADMIN_REGISTER_FAILED"
     CLASS_SCOPE_VIOLATION = "FORBIDDEN_CLASS_ACCESS"
     FORBIDDEN_CLASS_ACCESS = "FORBIDDEN_CLASS_ACCESS"
 
@@ -138,8 +140,15 @@ def redact_sensitive_data(data: Any) -> Any:
 
 def _get_audit_hmac_key() -> bytes:
     cfg = get_settings()
-    raw_key = (getattr(cfg, "AUDIT_HMAC_KEY", "") or "").strip() or cfg.JWT_SECRET_KEY
-    return raw_key.encode("utf-8")
+    explicit_key = (getattr(cfg, "AUDIT_HMAC_KEY", "") or "").strip()
+    if explicit_key:
+        return explicit_key.encode("utf-8")
+    # AUDIT_HMAC_KEY 미설정 시 JWT_SECRET_KEY 원문을 직접 재사용하지 않고 도메인 분리 파생키 사용
+    return hmac.new(
+        cfg.JWT_SECRET_KEY.encode("utf-8"),
+        b"meister:v2:audit-log-hmac-key",
+        hashlib.sha256,
+    ).digest()
 
 
 def compute_audit_integrity_sig(

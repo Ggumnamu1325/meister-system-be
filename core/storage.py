@@ -466,7 +466,21 @@ async def save_upload_file(
     }
 
 
-async def _iter_file_chunks(path: Path, chunk_size: int = CHUNK_SIZE_BYTES) -> AsyncIterator[bytes]:
+def _close_and_maybe_unlink(fp: Any, path: Path, delete_after_stream: bool) -> None:
+    try:
+        fp.close()
+    finally:
+        if delete_after_stream:
+            with contextlib.suppress(OSError):
+                path.unlink(missing_ok=True)
+
+
+async def _iter_file_chunks(
+    path: Path,
+    chunk_size: int = CHUNK_SIZE_BYTES,
+    *,
+    delete_after_stream: bool = False,
+) -> AsyncIterator[bytes]:
     fp = await asyncio.to_thread(open, path, "rb")
     try:
         while True:
@@ -475,7 +489,12 @@ async def _iter_file_chunks(path: Path, chunk_size: int = CHUNK_SIZE_BYTES) -> A
                 break
             yield data
     finally:
-        await asyncio.to_thread(fp.close)
+        try:
+            await asyncio.shield(asyncio.to_thread(_close_and_maybe_unlink, fp, path, delete_after_stream))
+        except BaseException:
+            # 클라이언트 연결 중단/태스크 취소 시에도 파일 핸들 반환 및 exports/ 임시 PII 삭제 보장
+            _close_and_maybe_unlink(fp, path, delete_after_stream)
+            raise
 
 
 def _build_ascii_fallback_filename(filename: str) -> str:
@@ -495,10 +514,13 @@ def open_download_stream(
     file_path: str,
     original_filename: str | None = None,
     base_upload_dir: str | Path | None = None,
+    *,
+    delete_after_download: bool = False,
 ) -> StreamingResponse:
     """
     경로 검증 후 64KB 청크 스트리밍과 다운로드 보안 헤더(`Content-Disposition: attachment`,
     `X-Content-Type-Options: nosniff`)를 적용한 StreamingResponse를 반환합니다.
+    `delete_after_download=True` 지정 시 스트리밍 종료 즉시 임시/내보내기 파일을 삭제합니다.
     """
     resolved = validate_file_path_under_root(file_path, base_upload_dir=base_upload_dir)
     if resolved.is_symlink() or not resolved.is_file():
@@ -513,7 +535,7 @@ def open_download_stream(
         "Cache-Control": "no-store",
     }
     return StreamingResponse(
-        _iter_file_chunks(resolved),
+        _iter_file_chunks(resolved, delete_after_stream=delete_after_download),
         media_type="application/octet-stream",
         headers=headers,
     )
@@ -673,3 +695,101 @@ async def delete_upload_files_safely(
     if not file_paths:
         return 0
     return await asyncio.to_thread(_unlink_paths_sync, list(file_paths), base_upload_dir)
+
+
+def _scan_and_clean_exports_sync(
+    upload_root: Path,
+    max_age_seconds: int = 600,
+    dry_run: bool = True,
+) -> dict[str, Any]:
+    exports_dir = upload_root / "exports"
+    if not exports_dir.exists() or exports_dir.is_symlink() or not exports_dir.is_dir():
+        return {
+            "scanned": 0,
+            "orphans_found": 0,
+            "orphans_cleaned": 0,
+            "bytes_freed": 0,
+            "cleaned_files": [],
+            "dry_run": dry_run,
+        }
+
+    now_ts = datetime.now().timestamp()
+    scanned_count = 0
+    expired_count = 0
+    cleaned_count = 0
+    freed_bytes = 0
+    cleaned_files: list[str] = []
+
+    for root_dir, _, files in os.walk(exports_dir, followlinks=False):
+        root_path = Path(root_dir)
+        for fname in files:
+            file_path = root_path / fname
+            if file_path.is_symlink():
+                continue
+            scanned_count += 1
+            try:
+                stat = file_path.stat()
+            except OSError:
+                continue
+            if now_ts - stat.st_mtime < max_age_seconds:
+                continue
+            try:
+                rel_norm = file_path.resolve().relative_to(upload_root).as_posix()
+            except ValueError:
+                continue
+
+            expired_count += 1
+            if dry_run:
+                freed_bytes += stat.st_size
+                cleaned_files.append(f"/uploads/{rel_norm}")
+            else:
+                try:
+                    file_path.unlink()
+                except OSError:
+                    continue
+                cleaned_count += 1
+                freed_bytes += stat.st_size
+                cleaned_files.append(f"/uploads/{rel_norm}")
+
+    if not dry_run:
+        for root_dir, _, _ in os.walk(exports_dir, topdown=False, followlinks=False):
+            cur = Path(root_dir)
+            if cur != exports_dir and cur != upload_root and not cur.is_symlink():
+                try:
+                    if not any(cur.iterdir()):
+                        cur.rmdir()
+                except OSError:
+                    pass
+
+    return {
+        "scanned": scanned_count,
+        "orphans_found": expired_count,
+        "orphans_cleaned": 0 if dry_run else cleaned_count,
+        "bytes_freed": freed_bytes,
+        "cleaned_files": cleaned_files,
+        "dry_run": dry_run,
+    }
+
+
+async def clean_expired_export_files(
+    base_upload_dir: str | Path | None = None,
+    max_age_seconds: int = 600,
+    dry_run: bool = True,
+) -> dict[str, Any]:
+    """미다운로드 상태로 TTL(기본 10분)이 경과한 `exports/` 임시 PII 내보내기 파일을 정리합니다."""
+    upload_root = get_upload_root(base_upload_dir)
+    if not upload_root.exists():
+        return {
+            "scanned": 0,
+            "orphans_found": 0,
+            "orphans_cleaned": 0,
+            "bytes_freed": 0,
+            "cleaned_files": [],
+            "dry_run": dry_run,
+        }
+    return await asyncio.to_thread(
+        _scan_and_clean_exports_sync,
+        upload_root=upload_root,
+        max_age_seconds=max_age_seconds,
+        dry_run=dry_run,
+    )

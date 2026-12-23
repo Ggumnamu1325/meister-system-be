@@ -558,6 +558,74 @@ class FakeCursor:
         if "FROM VOLUNTEER_CRITERIA" in norm_upper:
             return
 
+        # notifications unread count (contains EXISTS subqueries referencing teachers/assignments, so match first)
+        if (
+            "FROM NOTIFICATIONS WHERE RECIPIENT_UUID = %S AND IS_READ = FALSE" in norm_upper
+            or "FROM NOTIFICATIONS N WHERE N.RECIPIENT_UUID = %S AND N.IS_READ = FALSE" in norm_upper
+        ):
+            u_uuid = params[0]
+            today_str = str(params[1])[:10] if len(params) > 1 else datetime.now(UTC).strftime("%Y-%m-%d")
+            teacher_row = next(
+                (t for t in db.teachers if t.get("uuid") == u_uuid and not t.get("is_deleted")),
+                None,
+            )
+            has_demerit_perm = bool(
+                teacher_row
+                and any(
+                    dp["teacher_id"] == teacher_row["teachers_id"]
+                    and dp["permission_code"] == "DEMERIT_ALERT_RECEIVER"
+                    for dp in db.teacher_delegated_permissions
+                )
+            )
+            cnt = 0
+            for n in db.notifications:
+                if n.get("recipient_uuid") != u_uuid or n.get("is_read"):
+                    continue
+                if n.get("category") != "DEMERIT_ALERT":
+                    cnt += 1
+                    continue
+                if n.get("target_type") != "MERIT_THRESHOLD" or not teacher_row:
+                    continue
+                parts = str(n.get("target_id") or "").split(":")
+                if len(parts) != 3 or not all(p.isdigit() for p in parts):
+                    continue
+                sid_n, yid_n = int(parts[0]), int(parts[1])
+                stu_row = next(
+                    (
+                        s
+                        for s in db.students
+                        if s["student_id"] == sid_n
+                        and not s.get("is_deleted")
+                        and (not s.get("retention_until") or str(s["retention_until"])[:10] >= today_str)
+                    ),
+                    None,
+                )
+                if not stu_row:
+                    continue
+                sar_row = next(
+                    (
+                        r
+                        for r in db.student_academic_records
+                        if r["student_id"] == sid_n and r["year_id"] == yid_n
+                    ),
+                    None,
+                )
+                if not sar_row:
+                    continue
+                is_homeroom = any(
+                    a["teacher_id"] == teacher_row["teachers_id"]
+                    and a.get("is_active")
+                    and a["year_id"] == yid_n
+                    and a.get("position") in ("정담임", "부담임")
+                    and a.get("grade") == sar_row.get("grade")
+                    and a.get("class") == sar_row.get("class")
+                    for a in db.teacher_yearly_assignments
+                )
+                if is_homeroom or has_demerit_perm:
+                    cnt += 1
+            self._results = [{"cnt": cnt}]
+            return
+
         # system_audit_logs INSERT
         if "INSERT INTO SYSTEM_AUDIT_LOGS" in norm_upper:
             next_id = len(db.system_audit_logs) + 1
@@ -1103,13 +1171,6 @@ class FakeCursor:
             ]
             return
 
-        # notifications unread count
-        if "FROM NOTIFICATIONS WHERE RECIPIENT_UUID = %S AND IS_READ = FALSE" in norm_upper:
-            u_uuid = params[0]
-            cnt = sum(1 for n in db.notifications if n["recipient_uuid"] == u_uuid and not n["is_read"])
-            self._results = [{"cnt": cnt}]
-            return
-
         if norm_upper == "SELECT 1":
             self._results = [{"1": 1}]
             return
@@ -1242,6 +1303,16 @@ class FakeCursor:
             elif "FROM NOTIFICATIONS WHERE RECIPIENT_UUID = %S" in norm_upper:
                 suuid = params[0]
                 db.notifications = [n for n in db.notifications if n.get("recipient_uuid") != suuid]
+            elif "FROM NOTIFICATIONS WHERE TARGET_TYPE = 'MERIT_THRESHOLD' AND TARGET_ID LIKE %S" in norm_upper:
+                prefix = str(params[0]).rstrip("%")
+                db.notifications = [
+                    n
+                    for n in db.notifications
+                    if not (
+                        n.get("target_type") == "MERIT_THRESHOLD"
+                        and str(n.get("target_id") or "").startswith(prefix)
+                    )
+                ]
             elif "FROM SUBMISSIONS WHERE" in norm_upper:
                 db.submissions = [s for s in db.submissions if not s.get("is_deleted")]
             elif "FROM VOLUNTEER_RECORDS WHERE" in norm_upper:

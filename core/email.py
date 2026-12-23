@@ -127,8 +127,13 @@ async def _send_via_brevo(to_email: str, subject: str, html_content: str) -> Non
         "api-key": cfg.BREVO_API_KEY,
         "Content-Type": "application/json",
     }
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        response = await client.post("https://api.brevo.com/v3/smtp/email", json=payload, headers=headers)
+    async with httpx.AsyncClient(timeout=10.0, trust_env=False, follow_redirects=False) as client:
+        response = await client.post(
+            "https://api.brevo.com/v3/smtp/email",
+            json=payload,
+            headers=headers,
+            follow_redirects=False,
+        )
         if response.status_code >= 400:
             raise RuntimeError(f"Brevo API HTTP {response.status_code}")
 

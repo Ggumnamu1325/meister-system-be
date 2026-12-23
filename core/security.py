@@ -530,6 +530,8 @@ async def create_download_ticket(
     *,
     actor_id: str | None = None,
     reason: str | None = None,
+    jti: str | None = None,
+    iat: float | None = None,
 ) -> str:
     """60초 TTL의 1회용 다운로드 티켓을 Redis에 발급합니다 (Fail-Closed)."""
     ticket_id = secrets.token_urlsafe(32)
@@ -544,6 +546,10 @@ async def create_download_ticket(
         payload_dict["actor_id"] = str(actor_id)
     if reason is not None:
         payload_dict["reason"] = str(reason).strip()[:200]
+    if jti is not None and str(jti).strip():
+        payload_dict["jti"] = str(jti).strip()
+    if iat is not None:
+        payload_dict["iat"] = float(iat)
     payload = json.dumps(payload_dict, ensure_ascii=False)
     await redis.setex(f"download_ticket:{ticket_id}", ttl_seconds, payload)
     return ticket_id
@@ -585,6 +591,9 @@ async def consume_download_ticket(
         "file_path": data.get("file_path"),
         "actor_id": data.get("actor_id"),
         "reason": data.get("reason"),
+        "jti": data.get("jti"),
+        "iat": data.get("iat"),
+        "created_at": data.get("created_at"),
     }
 
 

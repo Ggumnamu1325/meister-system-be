@@ -25,12 +25,24 @@ except (ImportError, ModuleNotFoundError):  # pragma: no cover
 from core.audit import AuditAction, record_audit_log, verify_audit_log_integrity
 from core.authorization import Actor, get_current_user, require_roles
 from core.circuit_breaker import StrictRedisWrapper
+from core.config import get_settings
 from core.database import get_db, get_redis, restore_autocommit_or_close, rollback_or_close
 from core.email import send_email, validate_email_format
 from core.exceptions import AppException, ErrorCode, RedisUnavailableError
 from core.pagination import build_page_metadata
-from core.security import check_rate_limit, get_client_ip, hash_password, revoke_all_user_tokens
-from core.storage import delete_upload_files_safely, find_and_clean_orphan_files
+from core.security import (
+    check_rate_limit,
+    get_client_ip,
+    hash_password,
+    revoke_all_user_tokens,
+    validate_password_complexity,
+)
+from core.security_utils import mask_ip_address, mask_login_id, mask_name
+from core.storage import (
+    clean_expired_export_files,
+    delete_upload_files_safely,
+    find_and_clean_orphan_files,
+)
 from schemas.auth import AdminResetPasswordRequest, GraduatePurgeRequest, StorageGcRequest, SystemPurgeRequest
 from schemas.common import KST, SrFormat
 
@@ -51,20 +63,29 @@ def _cursor_kwargs() -> dict[str, Any]:
     return {"cursor": DictCursor} if DictCursor is not None else {}
 
 
-def _generate_temp_password(length: int = 12) -> str:
-    """복잡도 정책(영문 대소문자+숫자+특수문자)을 보장하는 암호학적 임시 비밀번호를 생성합니다."""
+def _generate_temp_password(
+    length: int = 12,
+    *,
+    username: str | None = None,
+    email: str | None = None,
+) -> str:
+    """복잡도 정책(영문 대소문자+숫자+특수문자, 연속/반복/ID포함 금지)을 보장하는 암호학적 임시 비밀번호를 생성합니다."""
     uppers = string.ascii_uppercase
     lowers = string.ascii_lowercase
     digits = string.digits
     specials = "!@#$%^&*"
     all_chars = uppers + lowers + digits + specials
-    chars = [
-        secrets.choice(uppers),
-        secrets.choice(lowers),
-        secrets.choice(digits),
-        secrets.choice(specials),
-    ] + [secrets.choice(all_chars) for _ in range(max(4, length - 4))]
-    secrets.SystemRandom().shuffle(chars)
+    for _ in range(32):
+        chars = [
+            secrets.choice(uppers),
+            secrets.choice(lowers),
+            secrets.choice(digits),
+            secrets.choice(specials),
+        ] + [secrets.choice(all_chars) for _ in range(max(4, length - 4))]
+        secrets.SystemRandom().shuffle(chars)
+        candidate = "".join(chars)
+        if validate_password_complexity(candidate, username=username, email=email):
+            return candidate
     return "".join(chars)
 
 
@@ -81,6 +102,7 @@ async def admin_reset_password(
     client_ip = get_client_ip(request)
     await check_rate_limit(redis, f"rl:admin_reset_pw:{actor.uuid}", limit=20, window_seconds=60)
     notify_email = req.notify_email if req is not None else True
+    include_temp_password_in_email = req.include_temp_password_in_email if req is not None else True
 
     async with conn.cursor(**_cursor_kwargs()) as cur:
         await cur.execute(
@@ -91,7 +113,7 @@ async def admin_reset_password(
     if not target:
         raise AppException(ErrorCode.USER_NOT_FOUND, "대상 사용자를 찾을 수 없습니다.")
 
-    temp_pw = _generate_temp_password(12)
+    temp_pw = _generate_temp_password(12, username=target["id"], email=target.get("email"))
     pw_hash = await hash_password(temp_pw)
 
     await redis.ping()
@@ -141,19 +163,32 @@ async def admin_reset_password(
     if notify_email and target_email and validate_email_format(str(target_email)):
         try:
             safe_login_id = html.escape(str(target["id"]))
-            safe_temp_pw = html.escape(temp_pw)
             subject = "[BSSM 마이스터 인증제] 관리자 비밀번호 초기화 안내"
-            html_body = (
-                f"<p>안녕하세요, <strong>{safe_login_id}</strong>님.</p>"
-                "<p>관리자에 의해 비밀번호가 임시 비밀번호로 초기화되었습니다.</p>"
-                f"<p>임시 비밀번호: <code>{safe_temp_pw}</code></p>"
-                "<p>로그인 후 즉시 새 비밀번호로 변경해 주세요.</p>"
-            )
-            text_body = (
-                f"안녕하세요, {target['id']}님.\n"
-                f"관리자에 의해 비밀번호가 초기화되었습니다. 임시 비밀번호: {temp_pw}\n"
-                "로그인 후 즉시 새 비밀번호로 변경해 주세요."
-            )
+            if include_temp_password_in_email:
+                safe_temp_pw = html.escape(temp_pw)
+                html_body = (
+                    f"<p>안녕하세요, <strong>{safe_login_id}</strong>님.</p>"
+                    "<p>관리자에 의해 비밀번호가 임시 비밀번호로 초기화되었습니다.</p>"
+                    f"<p>임시 비밀번호: <code>{safe_temp_pw}</code></p>"
+                    "<p>로그인 후 즉시 새 비밀번호로 변경해 주세요.</p>"
+                )
+                text_body = (
+                    f"안녕하세요, {target['id']}님.\n"
+                    f"관리자에 의해 비밀번호가 초기화되었습니다. 임시 비밀번호: {temp_pw}\n"
+                    "로그인 후 즉시 새 비밀번호로 변경해 주세요."
+                )
+            else:
+                html_body = (
+                    f"<p>안녕하세요, <strong>{safe_login_id}</strong>님.</p>"
+                    "<p>관리자에 의해 비밀번호가 초기화되었습니다.</p>"
+                    "<p>보안을 위해 임시 비밀번호는 메일에 포함되지 않았습니다. "
+                    "담당 관리자에게 별도 안내를 받거나 로그인 화면의 비밀번호 찾기(이메일 OTP)를 이용해 새 비밀번호를 설정해 주세요.</p>"
+                )
+                text_body = (
+                    f"안녕하세요, {target['id']}님.\n"
+                    "관리자에 의해 비밀번호가 초기화되었습니다.\n"
+                    "담당 관리자에게 별도 안내를 받거나 비밀번호 찾기(이메일 OTP)를 이용해 새 비밀번호를 설정해 주세요."
+                )
             await send_email(str(target_email), subject, html_body, text_content=text_body)
             email_notified = True
         except (AppException, OSError, TimeoutError, RuntimeError) as exc:
@@ -188,7 +223,12 @@ def _kst_day_bounds_utc(day: date) -> tuple[str, str]:
     )
 
 
-def _normalize_audit_row(row: dict[str, Any]) -> dict[str, Any]:
+_PII_TARGET_NAME_TYPES = frozenset(
+    {"users", "user", "students", "student", "teachers", "teacher", "submission", "volunteer_plan", "volunteer_record"}
+)
+
+
+def _normalize_audit_row(row: dict[str, Any], *, masked: bool = True) -> dict[str, Any]:
     normalized = dict(row)
     raw_details = normalized.get("details")
     if isinstance(raw_details, str):
@@ -196,16 +236,28 @@ def _normalize_audit_row(row: dict[str, Any]) -> dict[str, Any]:
             normalized["details"] = json.loads(raw_details)
         except ValueError:
             pass
+    # 무결성 HMAC은 마스킹 전 원본 행 기준으로 먼저 검증
     normalized["integrity_verified"] = verify_audit_log_integrity(normalized)
     created_at = normalized.get("created_at")
     if isinstance(created_at, datetime):
         aware = created_at.replace(tzinfo=UTC) if created_at.tzinfo is None else created_at
         normalized["created_at"] = aware.astimezone(KST).isoformat()
+    if masked:
+        if normalized.get("actor_id"):
+            normalized["actor_id"] = mask_login_id(str(normalized["actor_id"]))
+        if normalized.get("actor_name"):
+            normalized["actor_name"] = mask_name(str(normalized["actor_name"]))
+        if normalized.get("ip_address"):
+            normalized["ip_address"] = mask_ip_address(str(normalized["ip_address"]))
+        target_type_norm = str(normalized.get("target_type") or "").strip().lower()
+        if normalized.get("target_name") and target_type_norm in _PII_TARGET_NAME_TYPES:
+            normalized["target_name"] = mask_name(str(normalized["target_name"]))
     return normalized
 
 
 @system_router.get("/admin/audit-logs")
 async def list_audit_logs(
+    request: Request,
     action_type: str | None = Query(default=None, description="행위 구분 필터"),
     actor_role: str | None = Query(default=None, description="행위자 역할 (student|teacher|admin)"),
     keyword: str | None = Query(default=None, description="행위자 ID/이름 검색어"),
@@ -213,6 +265,7 @@ async def list_audit_logs(
     end_date: date | None = Query(default=None, description="종료일 (KST YYYY-MM-DD)"),
     sort_by: str = Query(default="created_at", description="정렬 필드"),
     sort_direction: str = Query(default="desc", description="정렬 방향 (asc|desc)"),
+    masked: bool = Query(default=True, description="개인정보(ID/성명/IP) 마스킹 표시 여부"),
     page: int = Query(default=1, ge=1, le=10000, description="페이지 번호 (1~10000)"),
     size: int = Query(default=20, ge=1, le=100, description="페이지 크기"),
     _actor: Actor = Depends(require_roles("admin")),
@@ -275,7 +328,26 @@ async def list_audit_logs(
             """,
             (*params, size, offset),
         )
-        rows = [_normalize_audit_row(r) for r in (await cur.fetchall() or [])]
+        rows = [_normalize_audit_row(r, masked=masked) for r in (await cur.fetchall() or [])]
+
+    await record_audit_log(
+        conn,
+        actor=_actor,
+        action_type=AuditAction.AUDIT_LOG_VIEW,
+        target_type="system_audit_logs",
+        ip_address=get_client_ip(request),
+        details={
+            "action_type": action_type,
+            "actor_role": actor_role,
+            "has_keyword": bool(keyword and keyword.strip()),
+            "start_date": start_date.isoformat() if start_date else None,
+            "end_date": end_date.isoformat() if end_date else None,
+            "masked": masked,
+            "page": page,
+            "size": size,
+            "result_count": len(rows),
+        },
+    )
 
     return SrFormat.ok(
         data=rows,
@@ -354,6 +426,17 @@ async def run_storage_gc(
         max_age_seconds=effective_age,
         dry_run=req.dry_run,
     )
+    export_summary = await clean_expired_export_files(
+        max_age_seconds=min(effective_age, 600),
+        dry_run=req.dry_run,
+    )
+    summary["scanned"] += export_summary["scanned"]
+    summary["orphans_found"] += export_summary["orphans_found"]
+    summary["orphans_cleaned"] += export_summary["orphans_cleaned"]
+    summary["bytes_freed"] += export_summary["bytes_freed"]
+    summary["cleaned_files"].extend(export_summary["cleaned_files"])
+    summary["expired_exports_found"] = export_summary["orphans_found"]
+    summary["expired_exports_cleaned"] = export_summary["orphans_cleaned"]
     await record_audit_log(
         conn,
         actor=actor,
@@ -407,6 +490,11 @@ async def _purge_expired_student_in_tx(
         WHERE student_id = %s
         """,
         (sid,),
+    )
+    # M-06: 교사에게 발송된 만료 학생 관련 벌점 임계치 알림도 함께 파기
+    await cur.execute(
+        "DELETE FROM notifications WHERE target_type = 'MERIT_THRESHOLD' AND target_id LIKE %s",
+        (f"{sid}:%",),
     )
 
     if suuid:
@@ -719,13 +807,24 @@ async def purge_expired_graduates(
 
 @system_router.post("/notifications/stream-ticket")
 async def issue_sse_stream_ticket(
+    request: Request,
     actor: Actor = Depends(get_current_user),
+    conn: Any = Depends(get_db),
     redis: StrictRedisWrapper = Depends(get_redis),
 ) -> dict[str, Any]:
-    """[SEC-11e] SSE 연결용 60초 1회용 스트림 티켓 발급 (URL 장기 JWT 노출 차단 + 단일 로그아웃 JTI 연동)."""
+    """[SEC-11e] SSE 연결용 60초 1회용 스트림 티켓 발급 (URL 장기 JWT 노출 차단 + JTI/iat/exp 세션 바인딩)."""
     await check_rate_limit(redis, f"rl:sse_ticket:{actor.uuid}", limit=30, window_seconds=60)
     ticket = secrets.token_urlsafe(32)
-    await redis.setex(f"sse_ticket:{ticket}", 60, f"{actor.uuid}:{time.time()}:{actor.jti}")
+    issued_iat = actor.iat if actor.iat > 0 else time.time()
+    issued_exp = actor.exp if actor.exp > 0 else int(time.time()) + get_settings().ACCESS_TOKEN_EXPIRE_MINUTES * 60
+    await redis.setex(f"sse_ticket:{ticket}", 60, f"{actor.uuid}:{issued_iat}:{actor.jti}:{issued_exp}")
+    await record_audit_log(
+        conn,
+        actor=actor,
+        action_type=AuditAction.SSE_TICKET_ISSUE,
+        target_type="notifications",
+        ip_address=get_client_ip(request),
+    )
     return SrFormat.ok(
         data={"ticket": ticket, "expires_in": 60},
         message="SSE 스트림 연결 티켓이 발급되었습니다. (유효시간: 60초, 1회용)",
@@ -738,13 +837,69 @@ async def get_unread_notification_count(
     conn: Any = Depends(get_db),
     redis: StrictRedisWrapper = Depends(get_redis),
 ) -> dict[str, Any]:
-    """[NOTIF-COUNT] 현재 사용자의 읽지 않은 알림 개수를 조회합니다."""
+    """[NOTIF-COUNT] 현재 사용자의 읽지 않은 알림 개수를 조회합니다 (권한 회수 교사·만료 학생 DEMERIT_ALERT 제외)."""
     await check_rate_limit(redis, f"rl:notif_unread:{actor.uuid}", limit=120, window_seconds=60)
     async with conn.cursor(**_cursor_kwargs()) as cur:
-        await cur.execute(
-            "SELECT COUNT(*) AS cnt FROM notifications WHERE recipient_uuid = %s AND is_read = FALSE",
-            (actor.uuid,),
-        )
+        if actor.role != "teacher":
+            await cur.execute(
+                """
+                SELECT COUNT(*) AS cnt
+                FROM notifications
+                WHERE recipient_uuid = %s
+                  AND is_read = FALSE
+                  AND category != 'DEMERIT_ALERT'
+                """,
+                (actor.uuid,),
+            )
+        else:
+            today_kst = datetime.now(KST).date().isoformat()
+            await cur.execute(
+                """
+                SELECT COUNT(*) AS cnt
+                FROM notifications n
+                WHERE n.recipient_uuid = %s
+                  AND n.is_read = FALSE
+                  AND (
+                    n.category != 'DEMERIT_ALERT'
+                    OR (
+                      n.target_type = 'MERIT_THRESHOLD'
+                      AND n.target_id REGEXP '^[0-9]+:[0-9]+:[0-9]+$'
+                      AND EXISTS (
+                        SELECT 1
+                        FROM teachers t
+                        JOIN student_academic_records sar
+                          ON sar.student_id = CAST(SUBSTRING_INDEX(n.target_id, ':', 1) AS UNSIGNED)
+                         AND sar.year_id = CAST(SUBSTRING_INDEX(SUBSTRING_INDEX(n.target_id, ':', 2), ':', -1) AS UNSIGNED)
+                        JOIN students s
+                          ON s.student_id = sar.student_id
+                         AND COALESCE(s.is_deleted, FALSE) = FALSE
+                         AND (s.retention_until IS NULL OR s.retention_until >= %s)
+                        WHERE t.uuid = %s
+                          AND COALESCE(t.is_deleted, FALSE) = FALSE
+                          AND (
+                            EXISTS (
+                              SELECT 1
+                              FROM teacher_yearly_assignments tya
+                              WHERE tya.teacher_id = t.teachers_id
+                                AND tya.is_active = TRUE
+                                AND tya.year_id = sar.year_id
+                                AND tya.position IN ('정담임', '부담임')
+                                AND tya.grade = sar.grade
+                                AND tya.class = sar.class
+                            )
+                            OR EXISTS (
+                              SELECT 1
+                              FROM teacher_delegated_permissions dp
+                              WHERE dp.teacher_id = t.teachers_id
+                                AND dp.permission_code = 'DEMERIT_ALERT_RECEIVER'
+                            )
+                          )
+                      )
+                    )
+                  )
+                """,
+                (actor.uuid, today_kst, actor.uuid),
+            )
         row = await cur.fetchone()
     cnt = int(row["cnt"]) if row else 0
     return SrFormat.ok(

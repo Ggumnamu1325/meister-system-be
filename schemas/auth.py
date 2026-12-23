@@ -149,6 +149,10 @@ class AdminResetPasswordRequest(StrictBaseModel):
     """[AUTH-12] 관리자 비밀번호 강제 초기화 옵션."""
 
     notify_email: bool = Field(default=True, description="초기화 후 대상 사용자 이메일로 임시 비밀번호 안내 발송 여부")
+    include_temp_password_in_email: bool = Field(
+        default=True,
+        description="이메일 본문에 임시 비밀번호 포함 여부 (false 설정 시 평문 비밀번호 미전송 안내 메일만 발송)",
+    )
 
 
 class UploadFileResponse(BaseModel):

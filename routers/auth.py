@@ -50,6 +50,7 @@ from core.security import (
     get_client_ip,
     hash_password,
     increment_counter_with_ttl,
+    is_ip_in_allowlist,
     revoke_all_user_tokens,
     revoke_single_refresh_token,
     sha256_hex,
@@ -282,10 +283,38 @@ async def login(
             )
         raise AppException(ErrorCode.UNAUTHORIZED, "아이디 또는 비밀번호가 일치하지 않습니다.")
 
+    role_str = normalize_role(u_row["role"])
+    cfg = get_settings()
+    if role_str == "admin" and cfg.ADMIN_ALLOWED_IPS and not is_ip_in_allowlist(client_ip, cfg.ADMIN_ALLOWED_IPS):
+        # H-02: 비인가 IP의 관리자 로그인 시 비밀번호 일치 여부와 무관하게 타이밍 균일화 후 일괄 차단
+        await verify_dummy_password(req.password)
+        await record_audit_log(
+            conn,
+            actor={"uuid": u_row["uuid"], "id": u_row["id"], "role": role_str},
+            action_type=AuditAction.ADMIN_IP_DENIED,
+            target_type="admin_access",
+            target_id=request.url.path,
+            ip_address=client_ip,
+            details={"path": request.url.path, "method": request.method},
+        )
+        raise AppException(
+            ErrorCode.FORBIDDEN,
+            "허용되지 않은 IP 주소에서는 관리자 기능에 접근할 수 없습니다.",
+        )
+
     lockout_key = f"login_lockout:{u_row['uuid']}"
     fail_count_key = f"login_fail:{u_row['uuid']}"
     if await redis.get(lockout_key):
         await verify_dummy_password(req.password)
+        await record_audit_log(
+            conn,
+            actor={"uuid": u_row["uuid"], "id": u_row["id"], "role": role_str},
+            action_type=AuditAction.LOGIN_FAILED,
+            target_type="users",
+            target_id=u_row["uuid"],
+            ip_address=client_ip,
+            details={"locked": True},
+        )
         raise AppException(
             ErrorCode.RATE_LIMIT_EXCEEDED,
             "로그인 실패 횟수를 초과하여 계정이 일시 잠금되었습니다. 15분 후 다시 시도해주세요.",
@@ -298,7 +327,7 @@ async def login(
             await redis.setex(lockout_key, 900, "1")
         await record_audit_log(
             conn,
-            actor={"uuid": u_row["uuid"], "id": u_row["id"], "role": normalize_role(u_row["role"])},
+            actor={"uuid": u_row["uuid"], "id": u_row["id"], "role": role_str},
             action_type="LOGIN_FAILED",
             target_type="users",
             target_id=u_row["uuid"],
@@ -314,8 +343,6 @@ async def login(
     user_profile = await _load_login_profile(conn, u_row)
     await redis.delete(fail_count_key, lockout_key)
 
-    role_str = normalize_role(u_row["role"])
-    cfg = get_settings()
     access_jti = str(uuid.uuid4())
     refresh_jti = str(uuid.uuid4())
 
@@ -392,6 +419,22 @@ async def refresh_session(
         raise AppException(ErrorCode.UNAUTHORIZED, "유효하지 않거나 삭제된 사용자 계정입니다.")
 
     role_str = normalize_role(u_row["role"])
+    cfg = get_settings()
+    if role_str == "admin" and cfg.ADMIN_ALLOWED_IPS and not is_ip_in_allowlist(client_ip, cfg.ADMIN_ALLOWED_IPS):
+        await record_audit_log(
+            conn,
+            actor={"uuid": u_row["uuid"], "id": u_row["id"], "role": role_str},
+            action_type=AuditAction.ADMIN_IP_DENIED,
+            target_type="admin_access",
+            target_id=request.url.path,
+            ip_address=client_ip,
+            details={"path": request.url.path, "method": request.method},
+        )
+        raise AppException(
+            ErrorCode.FORBIDDEN,
+            "허용되지 않은 IP 주소에서는 관리자 기능에 접근할 수 없습니다.",
+        )
+
     async with conn.cursor(**_cursor_kwargs()) as cur:
         if role_str == "student":
             await cur.execute(
@@ -408,7 +451,6 @@ async def refresh_session(
             if not await cur.fetchone():
                 raise AppException(ErrorCode.UNAUTHORIZED, "유효하지 않거나 삭제된 교사 계정입니다.")
 
-    cfg = get_settings()
     new_access_jti = str(uuid.uuid4())
     new_access_token = create_access_token(user_uuid, login_id=u_row["id"], role=role_str, jti=new_access_jti)
     new_refresh_jti = str(uuid.uuid4())
@@ -445,6 +487,7 @@ async def logout(
     redis: StrictRedisWrapper = Depends(get_redis),
 ) -> dict[str, Any]:
     """[AUTH-03] Access Token JTI 블랙리스트 등록 및 세션 로그아웃 (전체 로그아웃 시 user_token_revoked_at 전역 무효화)."""
+    await check_rate_limit(redis, f"rate_limit:logout:{actor.uuid}", limit=30, window_seconds=60)
     if req and req.refresh_token:
         r_payload = decode_token(req.refresh_token, TokenPurpose.REFRESH)
         if str(r_payload.get("sub")) != actor.uuid:
@@ -470,8 +513,10 @@ async def logout(
 @auth_router.get("/me")
 async def get_me(
     actor: Actor = Depends(get_current_user_allow_must_change),
+    redis: StrictRedisWrapper = Depends(get_redis),
 ) -> dict[str, Any]:
     """[AUTH-04] 현재 로그인 사용자 프로필 조회 (must_change_password=TRUE에서도 접근 가능)."""
+    await check_rate_limit(redis, f"rate_limit:me:{actor.uuid}", limit=120, window_seconds=60)
     data: dict[str, Any] = {
         "uuid": actor.uuid,
         "id": actor.id,
@@ -685,17 +730,25 @@ async def forgot_password(
     if token_email != email:
         raise AppException(ErrorCode.UNAUTHORIZED, "재설정 토큰과 이메일 정보가 일치하지 않습니다.")
 
-    ensure_password_complexity(req.new_password, email=email)
+    user_uuid = str(payload["sub"])
+    one_time_key = f"one_time_token:{TokenPurpose.RESET_PASSWORD.value}:{payload['jti']}"
+    if not await redis.get(one_time_key):
+        raise AppException(ErrorCode.UNAUTHORIZED, "유효하지 않거나 이미 사용된 재설정 토큰입니다.")
 
-    consumed = await consume_one_time_key(
-        redis,
-        f"one_time_token:{TokenPurpose.RESET_PASSWORD.value}:{payload['jti']}",
-    )
+    async with conn.cursor(**_cursor_kwargs()) as cur:
+        await cur.execute(
+            "SELECT uuid, id FROM users WHERE uuid = %s AND is_deleted = FALSE LIMIT 1",
+            (user_uuid,),
+        )
+        u_row = await cur.fetchone()
+    user_login_id = str(u_row["id"]) if u_row and u_row.get("id") else None
+    ensure_password_complexity(req.new_password, username=user_login_id, email=email)
+
+    consumed = await consume_one_time_key(redis, one_time_key)
     if not consumed:
         raise AppException(ErrorCode.UNAUTHORIZED, "유효하지 않거나 이미 사용된 재설정 토큰입니다.")
 
     new_hash = await hash_password(req.new_password)
-    user_uuid = str(payload["sub"])
 
     await redis.ping()
     await conn.autocommit(False)
@@ -771,16 +824,21 @@ async def register_with_invitation(
     if token_email != email:
         raise AppException(ErrorCode.UNAUTHORIZED, "가입 인증 토큰과 이메일 정보가 일치하지 않습니다.")
 
-    reg_token_key = f"one_time_token:{TokenPurpose.REGISTER.value}:{reg_payload['jti']}"
+    reg_jti = str(reg_payload["jti"])
+    reg_token_key = f"one_time_token:{TokenPurpose.REGISTER.value}:{reg_jti}"
     if not await redis.get(reg_token_key):
         raise AppException(ErrorCode.UNAUTHORIZED, "유효하지 않거나 이미 사용된 가입 인증 토큰입니다.")
 
     login_id = req.id.strip()
     inv_code = req.invitation_code.strip().upper()
     new_uuid = str(uuid.uuid4())
+    reg_fail_ttl = get_settings().PURPOSE_TOKEN_EXPIRE_MINUTES * 60
 
     # VULN-05: FOR UPDATE DB 락 보유 시간 최소화를 위해 트랜잭션 진입 전 bcrypt 해싱 완료
     pw_hash = await hash_password(req.password)
+
+    post_rollback_audit: dict[str, Any] | None = None
+    mark_token_failure = False
 
     await conn.autocommit(False)
     try:
@@ -805,29 +863,56 @@ async def register_with_invitation(
                 or inv.get("revoked_at") is not None
                 or int(inv.get("used_count", 0)) >= int(inv.get("max_uses", 1))
             ):
+                mark_token_failure = True
                 raise AppException(ErrorCode.NOT_FOUND, "유효하지 않거나 만료된 초대 코드입니다.")
+
+            role_str = normalize_role(inv["role"])
+            role_code = role_to_code(role_str)
+
+            # H-02 & VULN-01: 중복 ID/이메일 조회(409)보다 먼저 관리자(role=2) IP 화이트리스트 + 2차 등록코드 검증
+            if role_str == "admin":
+                cfg = get_settings()
+                if cfg.ADMIN_ALLOWED_IPS and not is_ip_in_allowlist(client_ip, cfg.ADMIN_ALLOWED_IPS):
+                    mark_token_failure = True
+                    post_rollback_audit = {
+                        "actor": {"uuid": None, "id": login_id, "role": "anonymous"},
+                        "action_type": AuditAction.ADMIN_IP_DENIED,
+                        "target_type": "admin_access",
+                        "target_id": request.url.path,
+                        "ip_address": client_ip,
+                        "details": {"path": request.url.path, "method": request.method},
+                    }
+                    raise AppException(
+                        ErrorCode.FORBIDDEN,
+                        "허용되지 않은 IP 주소에서는 관리자 기능에 접근할 수 없습니다.",
+                    )
+
+                expected_admin_code = (cfg.ADMIN_REGISTRATION_CODE or "").strip()
+                provided_admin_code = (req.admin_registration_code or "").strip()
+                if not expected_admin_code or not provided_admin_code or not constant_time_equals(
+                    provided_admin_code, expected_admin_code
+                ):
+                    mark_token_failure = True
+                    post_rollback_audit = {
+                        "actor": {"uuid": None, "id": login_id, "role": "anonymous"},
+                        "action_type": AuditAction.ADMIN_REGISTER_FAILED,
+                        "target_type": "invitations",
+                        "target_id": inv_code,
+                        "ip_address": client_ip,
+                        "details": {"reason": "invalid_admin_registration_code"},
+                    }
+                    raise AppException(
+                        ErrorCode.FORBIDDEN,
+                        "관리자 계정 가입에는 유효한 2차 관리자 등록 코드가 필요합니다.",
+                    )
 
             await cur.execute(
                 "SELECT uuid FROM users WHERE id = %s OR email = %s LIMIT 1",
                 (login_id, email),
             )
             if await cur.fetchone():
+                mark_token_failure = True
                 raise AppException(ErrorCode.DUPLICATE_LOGIN_ID)
-
-            role_str = normalize_role(inv["role"])
-            role_code = role_to_code(role_str)
-
-            # VULN-01: 관리자(role=2) 초대코드 가입 시 2차 인가(ADMIN_REGISTRATION_CODE) 필수 검증
-            if role_str == "admin":
-                expected_admin_code = (get_settings().ADMIN_REGISTRATION_CODE or "").strip()
-                provided_admin_code = (req.admin_registration_code or "").strip()
-                if not expected_admin_code or not provided_admin_code or not constant_time_equals(
-                    provided_admin_code, expected_admin_code
-                ):
-                    raise AppException(
-                        ErrorCode.FORBIDDEN,
-                        "관리자 계정 가입에는 유효한 2차 관리자 등록 코드가 필요합니다.",
-                    )
 
             raw_target_year = inv.get("target_year")
             if raw_target_year is not None:
@@ -945,6 +1030,15 @@ async def register_with_invitation(
         await conn.commit()
     except BaseException as exc:
         await rollback_or_close(conn)
+        await restore_autocommit_or_close(conn)
+        if mark_token_failure:
+            # L-03: 동일 register_token으로 404/409/403 오라클 반복 탐색 차단 (3회 실패 시 즉시 소각)
+            reg_fail_key = f"reg_token_fail:{reg_jti}"
+            fail_cnt = await increment_counter_with_ttl(redis, reg_fail_key, reg_fail_ttl)
+            if fail_cnt >= 3:
+                await redis.delete(reg_token_key, reg_fail_key)
+        if post_rollback_audit is not None:
+            await record_audit_log(conn, **post_rollback_audit)
         if _is_duplicate_key_error(exc):
             raise AppException(
                 ErrorCode.DUPLICATE_LOGIN_ID,
