@@ -2306,6 +2306,8 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
 ### [SUB-15] 3단계 인증위원회 심의 확정
 - **Method & Path**: `POST /api/v2/submissions/committee-deliberate`
 - **인가(RBAC)**: 관리자(`admin`) 및 관리자가 지정한 교사 (`teacher_delegated_permissions` `COMMITTEE_DELIBERATE` 보유 교사)
+- 확인 평가 완료 실적을 심의한다. 가결은 점수를 유지하며 월 마감 후에도 가능하다. 부결은 점수를 0으로 변경하므로 해당 월이 마감되지 않은 경우에만 가능하다.
+- 학생 제출 부결 건은 보완 재제출을 사용한다. 교사 직접 부여 부결 건은 이력을 보존하고 교사가 정정 실적을 새로 등록한다.
 - **Request Body JSON Schema**:
   ```json
   {
@@ -2347,6 +2349,7 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
   - `400 VALIDATION_ERROR`: 심의 불가능한 상태의 증빙 포함
   - `401 UNAUTHORIZED`: 미인증
   - `403 FORBIDDEN`: 인증위원회 위원 권한 필요
+  - `409 EVALUATION_PERIOD_CLOSED`: 부결 대상 평가월 마감
   - `503 SERVICE_UNAVAILABLE`: DB 장애
 
 ### [SUB-16] 4단계 학교장 인증서 수여
