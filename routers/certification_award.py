@@ -5,7 +5,7 @@ from typing import Any, Literal
 from asyncmy.cursors import DictCursor
 from asyncmy.errors import IntegrityError
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel, Field, StrictInt, model_validator
+from pydantic import AliasChoices, BaseModel, Field, StrictInt, model_validator
 
 from core.audit import record_audit_log
 from core.authorization import Actor, require_roles
@@ -20,9 +20,13 @@ router = APIRouter(tags=["Part B - Submissions"])
 
 
 class AwardRequest(StrictBaseModel):
-    student_ids: list[StrictInt] = Field(min_length=1, max_length=500)
-    award_date: date
-    serial_prefix: str | None = Field(default=None, min_length=1, max_length=70, pattern=r"^[A-Za-z0-9_-]+$")
+    student_ids: list[StrictInt] = Field(min_length=1, max_length=500, validation_alias=AliasChoices("student_ids", "studentIds"))
+    award_date: date = Field(validation_alias=AliasChoices("award_date", "awardDate"))
+    serial_prefix: str | None = Field(
+        default=None, min_length=1, max_length=70, pattern=r"^[A-Za-z0-9_-]+$",
+        validation_alias=AliasChoices("serial_prefix", "certificateSerialPrefix"),
+    )
+    year: int | None = Field(default=None, ge=1000, le=9998)
 
     @model_validator(mode="after")
     def validate_students(self):
@@ -73,6 +77,8 @@ async def award_certificates(
                 if await cur.fetchone():
                     raise AppException(ErrorCode.CONFLICT, "이미 인증서가 수여된 학생입니다.")
                 records = await cumulative_record(conn, student_id)
+                if body.year is not None and records[0]["year"] != body.year:
+                    raise AppException(ErrorCode.VALIDATION_ERROR, "요청 학년도와 학생 학적이 일치하지 않습니다.")
                 if records[0]["grade"] != 3:
                     raise AppException(ErrorCode.VALIDATION_ERROR, "3학년 학생만 수여할 수 있습니다.")
                 assessment = await load_cumulative_status(conn, student_id, records, include_yearly_summary=False)
@@ -100,7 +106,7 @@ async def award_certificates(
                 )
                 award_id = cur.lastrowid
                 prefix = body.serial_prefix or f"BSSM-MEISTER-{records[0]['year']}"
-                serial = f"{prefix}-{award_id:04d}"
+                serial = f"{prefix.rstrip('-')}-{award_id:04d}"
                 await cur.execute("UPDATE certification_awards SET serial_no=%s WHERE award_id=%s", (serial, award_id))
                 for submission in submissions:
                     await cur.execute(

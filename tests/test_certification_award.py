@@ -93,3 +93,11 @@ async def test_legacy_awarded_submission_without_certificate_blocks_duplicate():
 def test_boolean_student_id_is_rejected():
     with pytest.raises(ValidationError):
         route.AwardRequest(student_ids=[True], award_date=date(2027, 2, 10))
+
+
+def test_openapi_camel_case_request_is_accepted():
+    body = route.AwardRequest(studentIds=[1], awardDate="2027-02-10", certificateSerialPrefix="BSSM-", year=2026)
+    assert body.student_ids == [1]
+    assert body.award_date == date(2027, 2, 10)
+    assert body.serial_prefix == "BSSM-"
+    assert body.year == 2026
