@@ -5,7 +5,7 @@ from typing import Any, Literal
 from asyncmy.cursors import DictCursor
 from asyncmy.errors import IntegrityError
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, StrictInt, model_validator
 
 from core.audit import record_audit_log
 from core.authorization import Actor, require_roles
@@ -20,7 +20,7 @@ router = APIRouter(tags=["Part B - Submissions"])
 
 
 class AwardRequest(StrictBaseModel):
-    student_ids: list[int] = Field(min_length=1, max_length=500)
+    student_ids: list[StrictInt] = Field(min_length=1, max_length=500)
     award_date: date
     serial_prefix: str | None = Field(default=None, min_length=1, max_length=70, pattern=r"^[A-Za-z0-9_-]+$")
 

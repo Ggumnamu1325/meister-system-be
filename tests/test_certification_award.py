@@ -88,3 +88,8 @@ async def test_legacy_awarded_submission_without_certificate_blocks_duplicate():
     assert error.value.error_code == ErrorCode.VALIDATION_ERROR
     conn.rollback.assert_awaited_once()
     conn.commit.assert_not_awaited()
+
+
+def test_boolean_student_id_is_rejected():
+    with pytest.raises(ValidationError):
+        route.AwardRequest(student_ids=[True], award_date=date(2027, 2, 10))
