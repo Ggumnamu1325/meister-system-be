@@ -331,6 +331,24 @@ CREATE TABLE student_certification_snapshots
   CONSTRAINT UQ_student_snapshot_type UNIQUE (student_id, snapshot_type)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT '학생 3년 누적 및 졸업 최종 인증 스냅샷 테이블';
 
+CREATE TABLE certification_awards
+(
+  award_id        BIGINT       NOT NULL AUTO_INCREMENT,
+  student_id      INT          NOT NULL,
+  year_id         INT          NOT NULL,
+  serial_no       VARCHAR(100) NULL,
+  award_date      DATE         NOT NULL,
+  awarded_by_uuid VARCHAR(36)  NOT NULL,
+  assessment_json JSON         NOT NULL,
+  created_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (award_id),
+  CONSTRAINT uq_certification_awards_student UNIQUE (student_id),
+  CONSTRAINT uq_certification_awards_serial UNIQUE (serial_no),
+  CONSTRAINT fk_certification_award_student FOREIGN KEY (student_id) REFERENCES students(student_id),
+  CONSTRAINT fk_certification_award_year FOREIGN KEY (year_id) REFERENCES academic_years(year_id),
+  CONSTRAINT fk_certification_award_actor FOREIGN KEY (awarded_by_uuid) REFERENCES users(uuid)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT '공식 인증서 수여 및 사정 스냅샷';
+
 CREATE TABLE submissions_status
 (
   status_code TINYINT     NOT NULL AUTO_INCREMENT COMMENT '자료 상태 코드',
