@@ -79,3 +79,12 @@ async def test_existing_award_returns_conflict_without_changing_submissions():
     assert error.value.error_code == ErrorCode.CONFLICT
     conn.rollback.assert_awaited_once()
     conn.commit.assert_not_awaited()
+
+
+async def test_legacy_awarded_submission_without_certificate_blocks_duplicate():
+    conn, _ = database([{"submission_id": 3, "status_code": 8, "version": 3}])
+    with pytest.raises(AppException) as error:
+        await run(conn)
+    assert error.value.error_code == ErrorCode.VALIDATION_ERROR
+    conn.rollback.assert_awaited_once()
+    conn.commit.assert_not_awaited()

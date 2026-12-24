@@ -84,7 +84,7 @@ async def award_certificates(
                     """SELECT s.submission_id,s.status_code,s.version FROM submissions s
                     JOIN evaluation_items i ON i.item_id=s.item_id JOIN certification_areas a ON a.area_id=i.area_id
                     WHERE s.student_id=%s AND COALESCE(s.activity_year_id,a.year_id) IN (%s,%s,%s)
-                    AND COALESCE(s.is_deleted,FALSE)=FALSE AND s.status_code IN (1,2,3,6,7)
+                    AND COALESCE(s.is_deleted,FALSE)=FALSE AND s.status_code IN (1,2,3,6,7,8)
                     ORDER BY s.submission_id FOR UPDATE""", (student_id, *year_scope),
                 )
                 submissions = await cur.fetchall()
