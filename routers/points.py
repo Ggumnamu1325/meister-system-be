@@ -11,6 +11,8 @@ from routers.volunteer_guard import PlanGuardRoute
 from routers.volunteer_plans import Db, PlanId, Redis
 from schemas.common import SrFormat
 from schemas.points import (
+    PointBatchCreate,
+    PointBatchView,
     PointCreate,
     PointDeleted,
     PointPage,
@@ -90,6 +92,19 @@ async def create_point(
 ):
     return SrFormat[PointView].ok(
         data=await points.create_point(conn, actor, payload, request=request), status_code=201
+    )
+
+
+@points_router.post("/points/batch", status_code=201, response_model=SrFormat[PointBatchView])
+async def create_points_batch(
+    request: Request,
+    payload: PointBatchCreate,
+    actor: Annotated[Actor, Depends(require_roles("teacher"))],
+    conn: Db,
+    redis: Redis,
+):
+    return SrFormat[PointBatchView].ok(
+        data=await points.create_points_batch(conn, actor, payload, request=request), status_code=201
     )
 
 

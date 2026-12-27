@@ -36,7 +36,7 @@ class RecordReview(VerifiedExceptions):
 
 class GrantActivity(VerifiedExceptions):
     title: Title
-    location_type: Literal["INSCHOOL"] = "INSCHOOL"
+    location_type: Literal["INSCHOOL", "OUTSCHOOL"] = "INSCHOOL"
     category: Literal["GENERAL", "ASSISTANT"]
     assistant_type: Literal["MEAL", "BROADCAST", "LIBRARY", "ENV"] | None = None
     organization: Organization
@@ -48,6 +48,8 @@ class GrantActivity(VerifiedExceptions):
     def assistant_fields(self):
         if (self.category == "ASSISTANT") != (self.assistant_type is not None):
             raise ValueError("도우미 활동에만 도우미 구분이 필요합니다.")
+        if self.category == "ASSISTANT" and self.location_type != "INSCHOOL":
+            raise ValueError("도우미 활동은 교내 봉사만 가능합니다.")
         return self
 
 
@@ -73,6 +75,21 @@ class PenaltyCreate(StrictBaseModel):
 
     @model_validator(mode="after")
     def maximum_hours(self):
+        if self.volunteer_hours > 8:
+            raise ValueError("징계 이수 시간은 일일 8시간 이하여야 합니다.")
+        return self
+
+
+class PenaltyBatchCreate(StrictBaseModel):
+    student_ids: list[Identifier] = Field(min_length=1, max_length=100)
+    volunteer_hours: Hours
+    activity_date: date
+    reason: Content
+
+    @model_validator(mode="after")
+    def validate_batch(self):
+        if len(self.student_ids) != len(set(self.student_ids)):
+            raise ValueError("중복 학생은 지정할 수 없습니다.")
         if self.volunteer_hours > 8:
             raise ValueError("징계 이수 시간은 일일 8시간 이하여야 합니다.")
         return self

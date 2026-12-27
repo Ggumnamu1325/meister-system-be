@@ -258,6 +258,30 @@ async def test_general_teacher_grant_and_atomic_batch(client, db_state):
     assert (await client.post(BASE + "/grant", headers=headers(db_state), json=grant())).status_code == 403
 
 
+async def test_grant_allows_outschool_general_and_rejects_outschool_assistant(client, db_state):
+    r = await client.post(
+        BASE + "/grant",
+        headers=headers(db_state, "normal_t"),
+        json=grant(location_type="OUTSCHOOL", category="GENERAL", organization="지역 복지관"),
+    )
+    assert r.status_code == 201, r.text
+    assert r.json()["data"]["location_type"] == "OUTSCHOOL"
+    assert r.json()["data"]["category"] == "GENERAL"
+
+    r_bad = await client.post(
+        BASE + "/grant",
+        headers=headers(db_state, "normal_t"),
+        json=grant(
+            location_type="OUTSCHOOL",
+            category="ASSISTANT",
+            assistant_type="LIBRARY",
+            organization="외부 도서관",
+        ),
+    )
+    assert r_bad.status_code in {400, 422}, r_bad.text
+    assert len(db_state.volunteer_records) == 1
+
+
 async def test_disciplinary_is_always_excluded_and_class_scoped(client, db_state):
     data = {"student_id": 101, "volunteer_hours": 5, "activity_date": "2026-12-14", "reason": "선도 이수"}
     r = await client.post("/api/v2/volunteer/penalty-offset", headers=headers(db_state, "homeroom21"), json=data)

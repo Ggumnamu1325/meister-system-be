@@ -4,7 +4,7 @@ from asyncmy.cursors import DictCursor
 
 from core.authorization import authorize_point_grant, authorize_point_mutation, authorize_student_access
 from core.exceptions import AppException, ErrorCode
-from schemas.points import PointDeleted, PointView
+from schemas.points import PointBatchView, PointDeleted, PointView
 from services.merit_rules import validate_sign
 from services.partd_dates import kst_today
 from services.point_alerts import send_thresholds
@@ -86,6 +86,59 @@ async def log_change(conn, actor, pid, action, before, after, *, request=None):
     )
 
 
+async def _load_grant_rule_and_verify_teacher(conn, actor, year_id, payload):
+    async with conn.cursor(cursor=DictCursor) as cur:
+        await cur.execute(
+            """SELECT rule_id,type,default_points,title,related_area FROM merit_rules
+            WHERE year_id=%s AND rule_code=%s AND is_active=TRUE FOR SHARE""",
+            (year_id, payload.rule_code),
+        )
+        rule = await cur.fetchone()
+        if rule is None:
+            raise AppException(ErrorCode.NOT_FOUND)
+        validate_sign(rule["type"], rule["default_points"])
+        await cur.execute(
+            "SELECT teachers_id FROM teachers WHERE teachers_id=%s AND COALESCE(is_deleted,FALSE)=FALSE FOR SHARE",
+            (actor.teachers_id,),
+        )
+        if await cur.fetchone() is None:
+            raise AppException(ErrorCode.FORBIDDEN)
+        return rule
+
+
+async def _insert_point_for_student(conn, actor, year_id, student_id, rule, payload, *, request=None):
+    async with conn.cursor(cursor=DictCursor) as cur:
+        await cur.execute(
+            "SELECT grade FROM student_academic_records WHERE student_id=%s AND year_id=%s FOR SHARE",
+            (student_id, year_id),
+        )
+        grade = (await cur.fetchone())["grade"]
+        if payload.related_area is not None and payload.related_area != rule["related_area"]:
+            raise AppException(ErrorCode.VALIDATION_ERROR)
+        await cur.execute(
+            """INSERT INTO merits
+            (student_id,teachers_id,year_id,grade,rule_id,type,points,reason,related_area,occurred_at)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+            (
+                student_id,
+                actor.teachers_id,
+                year_id,
+                grade,
+                rule["rule_id"],
+                "+" if rule["type"] == "MERIT" else "-",
+                abs(rule["default_points"]),
+                payload.reason,
+                rule["related_area"],
+                payload.occurred_at,
+            ),
+        )
+        pid = int(cur.lastrowid)
+    after = await point_row(conn, pid, lock=True)
+    net, alert, level = await send_thresholds(conn, student_id, year_id)
+    await log_change(conn, actor, pid, "CREATE", None, after, request=request)
+    return point_view(after, name=rule["title"], teacher=actor.name, net=net, alert=alert, level=level)
+
+
 async def create_point(conn, actor, payload, *, request=None):
     authorize_point_grant(actor)
     async with plan_transaction(conn):
@@ -100,51 +153,40 @@ async def create_point(conn, actor, payload, *, request=None):
         await authorize_student_access(
             actor, payload.student_id, conn, year_id=year["year_id"], action="manage_points", request=request
         )
-        async with conn.cursor(cursor=DictCursor) as cur:
-            await cur.execute(
-                """SELECT rule_id,type,default_points,title,related_area FROM merit_rules
-                WHERE year_id=%s AND rule_code=%s AND is_active=TRUE FOR SHARE""",
-                (year["year_id"], payload.rule_code),
+        rule = await _load_grant_rule_and_verify_teacher(conn, actor, year["year_id"], payload)
+        return await _insert_point_for_student(
+            conn, actor, year["year_id"], payload.student_id, rule, payload, request=request
+        )
+
+
+async def create_points_batch(conn, actor, payload, *, request=None):
+    authorize_point_grant(actor)
+    if (
+        not payload.student_ids
+        or len(payload.student_ids) > 100
+        or len(set(payload.student_ids)) != len(payload.student_ids)
+    ):
+        raise AppException(ErrorCode.VALIDATION_ERROR)
+    async with plan_transaction(conn):
+        year = await _active_year(conn)
+        if payload.occurred_at > kst_today():
+            raise AppException(ErrorCode.VALIDATION_ERROR)
+        semester_for(payload.occurred_at, year["year"])
+        await lock_actor(conn, actor)
+        ordered_ids = sorted(payload.student_ids)
+        for sid in ordered_ids:
+            await lock_eligible_target(conn, actor, sid, year["year_id"], disciplinary=False, request=request)
+            await authorize_student_access(
+                actor, sid, conn, year_id=year["year_id"], action="manage_points", request=request
             )
-            rule = await cur.fetchone()
-            if rule is None:
-                raise AppException(ErrorCode.NOT_FOUND)
-            validate_sign(rule["type"], rule["default_points"])
-            await cur.execute(
-                "SELECT teachers_id FROM teachers WHERE teachers_id=%s AND COALESCE(is_deleted,FALSE)=FALSE FOR SHARE",
-                (actor.teachers_id,),
-            )
-            if await cur.fetchone() is None:
-                raise AppException(ErrorCode.FORBIDDEN)
-            await cur.execute(
-                "SELECT grade FROM student_academic_records WHERE student_id=%s AND year_id=%s FOR SHARE",
-                (payload.student_id, year["year_id"]),
-            )
-            grade = (await cur.fetchone())["grade"]
-            if payload.related_area is not None and payload.related_area != rule["related_area"]:
-                raise AppException(ErrorCode.VALIDATION_ERROR)
-            await cur.execute(
-                """INSERT INTO merits
-                (student_id,teachers_id,year_id,grade,rule_id,type,points,reason,related_area,occurred_at)
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-                (
-                    payload.student_id,
-                    actor.teachers_id,
-                    year["year_id"],
-                    grade,
-                    rule["rule_id"],
-                    "+" if rule["type"] == "MERIT" else "-",
-                    abs(rule["default_points"]),
-                    payload.reason,
-                    rule["related_area"],
-                    payload.occurred_at,
-                ),
-            )
-            pid = int(cur.lastrowid)
-        after = await point_row(conn, pid, lock=True)
-        net, alert, level = await send_thresholds(conn, payload.student_id, year["year_id"])
-        await log_change(conn, actor, pid, "CREATE", None, after, request=request)
-        return point_view(after, name=rule["title"], teacher=actor.name, net=net, alert=alert, level=level)
+        rule = await _load_grant_rule_and_verify_teacher(conn, actor, year["year_id"], payload)
+        if payload.related_area is not None and payload.related_area != rule["related_area"]:
+            raise AppException(ErrorCode.VALIDATION_ERROR)
+        items = [
+            await _insert_point_for_student(conn, actor, year["year_id"], sid, rule, payload, request=request)
+            for sid in ordered_ids
+        ]
+        return PointBatchView(total_count=len(items), success_count=len(items), items=items)
 
 
 async def mutate_point(conn, actor, pid, *, payload=None, delete=False, request=None, authorizer=None):
