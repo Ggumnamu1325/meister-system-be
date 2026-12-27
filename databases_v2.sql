@@ -1253,3 +1253,33 @@ INSERT INTO merit_alert_thresholds (year_id, threshold_points, alert_level, targ
   (@y2026, 10.00, 'WARNING', JSON_ARRAY('HOMEROOM'), '{student_name} 학생의 누적 벌점이 {points}점에 도달했습니다 (1단계 주의).'),
   (@y2026, 20.00, 'CRITICAL', JSON_ARRAY('HOMEROOM'), '{student_name} 학생의 누적 벌점이 {points}점을 초과했습니다 (2단계 경고).');
 */
+
+CREATE TABLE student_attendance (
+  attendance_id INT NOT NULL AUTO_INCREMENT,
+  student_id INT NOT NULL,
+  year_id INT NOT NULL,
+  semester TINYINT NOT NULL DEFAULT 1,
+  school_days SMALLINT NOT NULL DEFAULT 0,
+  absence_illness SMALLINT NOT NULL DEFAULT 0,
+  absence_unexcused SMALLINT NOT NULL DEFAULT 0,
+  absence_other SMALLINT NOT NULL DEFAULT 0,
+  tardy_illness SMALLINT NOT NULL DEFAULT 0,
+  tardy_unexcused SMALLINT NOT NULL DEFAULT 0,
+  tardy_other SMALLINT NOT NULL DEFAULT 0,
+  early_leave_illness SMALLINT NOT NULL DEFAULT 0,
+  early_leave_unexcused SMALLINT NOT NULL DEFAULT 0,
+  early_leave_other SMALLINT NOT NULL DEFAULT 0,
+  result_illness SMALLINT NOT NULL DEFAULT 0,
+  result_unexcused SMALLINT NOT NULL DEFAULT 0,
+  result_other SMALLINT NOT NULL DEFAULT 0,
+  remarks VARCHAR(500) NULL,
+  uploaded_by_uuid VARCHAR(36) NULL,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (attendance_id),
+  UNIQUE KEY uq_student_attendance_period (student_id, year_id, semester),
+  KEY idx_student_attendance_year (year_id, semester),
+  CONSTRAINT fk_student_attendance_student FOREIGN KEY (student_id)
+    REFERENCES students(student_id) ON DELETE CASCADE,
+  CONSTRAINT fk_student_attendance_year FOREIGN KEY (year_id)
+    REFERENCES academic_years(year_id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
