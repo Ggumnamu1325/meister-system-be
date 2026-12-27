@@ -8,7 +8,7 @@ from pydantic import ValidationError
 
 from core.authorization import get_current_user
 from core.database import get_db, get_redis
-from core.exceptions import AppException
+from core.exceptions import AppException, ErrorCode
 from main import app
 from schemas.submission_rejection import SubmissionRejection
 from services import submission_rejection as service
@@ -78,3 +78,22 @@ async def test_non_evaluators_are_denied_before_database(monkeypatch,redis_wrapp
 def test_only_rejection_targets_are_accepted(status):
     with pytest.raises(ValidationError):
         SubmissionRejection(status_code=status,comment="검토",version=1)
+
+
+@pytest.fixture(autouse=True)
+def stub_reauthorization(monkeypatch):
+    monkeypatch.setattr(service, "authorize_submission_access", AsyncMock())
+
+
+@pytest.mark.security
+async def test_revoked_permission_rolls_back_without_updating(monkeypatch):
+    conn, cur = db()
+    authorization = AsyncMock(side_effect=AppException(ErrorCode.FORBIDDEN))
+    monkeypatch.setattr(service, "authorize_submission_access", authorization)
+    with pytest.raises(AppException):
+        await service.reject_submission(conn, SimpleNamespace(uuid='u', role='teacher', teachers_id=7), 5, SubmissionRejection(status_code=4, comment='검토', version=1), None)
+    authorization.assert_awaited_once()
+    assert any("FOR UPDATE" in call.args[0] for call in cur.execute.await_args_list)
+    assert not any("UPDATE submissions" in call.args[0] for call in cur.execute.await_args_list)
+    conn.rollback.assert_awaited_once()
+    conn.commit.assert_not_awaited()
