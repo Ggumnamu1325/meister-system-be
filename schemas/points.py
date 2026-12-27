@@ -66,6 +66,20 @@ class PointCreate(StrictBaseModel):
     related_area: RelatedArea | None = None
 
 
+class PointBatchCreate(StrictBaseModel):
+    student_ids: list[Annotated[int, Field(gt=0, le=2147483647)]] = Field(min_length=1, max_length=100)
+    rule_code: Code
+    reason: Text
+    occurred_at: date
+    related_area: RelatedArea | None = None
+
+    @model_validator(mode="after")
+    def unique_students(self):
+        if len(self.student_ids) != len(set(self.student_ids)):
+            raise ValueError("중복 학생은 지정할 수 없습니다.")
+        return self
+
+
 class PointUpdate(StrictBaseModel):
     version: int = Field(strict=True, ge=1, le=2147483647)
     points: Points | SkipJsonSchema[None] = None
@@ -108,6 +122,12 @@ class PointView(StrictBaseModel):
 
 class PointPage(StrictBaseModel):
     total: int
+    items: list[PointView]
+
+
+class PointBatchView(StrictBaseModel):
+    total_count: int
+    success_count: int
     items: list[PointView]
 
 

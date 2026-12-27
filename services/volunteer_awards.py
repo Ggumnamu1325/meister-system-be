@@ -8,7 +8,13 @@ from fastapi import Request
 from core.authorization import Actor, authorize_student_access
 from core.exceptions import AppException, ErrorCode
 from core.optimistic_lock import assert_optimistic_lock
-from schemas.volunteer_actions import GrantActivity, PenaltyCreate, RecordReview, RecordReviewView
+from schemas.volunteer_actions import (
+    GrantActivity,
+    PenaltyBatchCreate,
+    PenaltyCreate,
+    RecordReview,
+    RecordReviewView,
+)
 from schemas.volunteer_records import RecordView
 from services.volunteer_access import authorize_visible_plan, lock_actor, lock_mutation_scope, precheck_reader
 from services.volunteer_db import plan_transaction
@@ -266,3 +272,40 @@ async def register_disciplinary(
             "activity_content": payload.reason,
         }
         return await insert_award(conn, actor, row, disciplinary=True, request=request)
+
+
+async def register_disciplinary_batch(
+    conn: Any, actor: Actor, payload: PenaltyBatchCreate, *, request: Request | None = None
+) -> list[RecordView]:
+    if actor.role not in {"teacher", "admin"}:
+        raise AppException(ErrorCode.FORBIDDEN)
+    if (
+        not payload.student_ids
+        or len(payload.student_ids) > 100
+        or len(set(payload.student_ids)) != len(payload.student_ids)
+    ):
+        raise AppException(ErrorCode.VALIDATION_ERROR)
+    await precheck_reader(conn, actor, request=request)
+    async with plan_transaction(conn):
+        year = await _active_year(conn)
+        semester = semester_for(payload.activity_date, year["year"])
+        await lock_actor(conn, actor)
+        ordered_ids = sorted(payload.student_ids)
+        for sid in ordered_ids:
+            await lock_eligible_target(conn, actor, sid, year["year_id"], disciplinary=True, request=request)
+        results = []
+        for sid in ordered_ids:
+            row = {
+                "student_id": sid,
+                "year_id": year["year_id"],
+                "semester": semester,
+                "title": "징계 봉사 이수",
+                "location_type": "INSCHOOL",
+                "category": "GENERAL",
+                "organization": "학교",
+                "activity_date": payload.activity_date,
+                "approved_hours": payload.volunteer_hours,
+                "activity_content": payload.reason,
+            }
+            results.append(await insert_award(conn, actor, row, disciplinary=True, request=request))
+        return results

@@ -1,7 +1,7 @@
 from datetime import date
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import Field, TypeAdapter, field_validator
+from pydantic import Field, TypeAdapter, field_validator, model_validator
 
 from core.email import validate_email_format
 from schemas.common import StrictBaseModel
@@ -10,6 +10,13 @@ from schemas.years import Year
 
 InviteRole = Literal["student", "teacher"]
 Role = Literal["student", "teacher", "admin"]
+TeacherPosition = Literal["정담임", "부담임", "일반교사"]
+DelegatedPermission = Literal[
+    "EXCEL_UPLOAD",
+    "BATCH_CONFIRM",
+    "COMMITTEE_DELIBERATE",
+    "DEMERIT_ALERT_RECEIVER",
+]
 
 
 class Invitation(StrictBaseModel):
@@ -76,7 +83,39 @@ class Account(StrictBaseModel):
     grade: int | None
     class_no: int | None
     number: int | None
+    position: str | None = None
+    delegated_permissions: list[str] = Field(default_factory=list)
     created_at: str
+
+
+class TeacherRoleUpdate(StrictBaseModel):
+    year: Year | None = None
+    position: TeacherPosition
+    grade: Annotated[int, Field(ge=1, le=3)] | None = None
+    class_no: Annotated[int, Field(ge=1, le=127)] | None = None
+    delegated_permissions: list[DelegatedPermission] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_assignment(self) -> "TeacherRoleUpdate":
+        if len(self.delegated_permissions) != len(set(self.delegated_permissions)):
+            raise ValueError("중복된 위임 권한이 포함되어 있습니다.")
+        if self.position == "일반교사":
+            if self.grade is not None or self.class_no is not None:
+                raise ValueError("일반교사는 학년과 반을 지정할 수 없습니다.")
+        elif self.grade is None or self.class_no is None:
+            raise ValueError("정담임/부담임은 학년과 반을 모두 지정해야 합니다.")
+        return self
+
+
+class TeacherRoleView(StrictBaseModel):
+    user_uuid: str
+    teacher_id: int
+    year: int
+    position: TeacherPosition
+    grade: int | None
+    class_no: int | None
+    delegated_permissions: list[DelegatedPermission]
+    updated_at: str
 
 
 class UserPage(StrictBaseModel):

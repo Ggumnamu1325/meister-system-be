@@ -97,6 +97,39 @@ async def insert_student_account(cur, row, pw):
     return uid
 
 
+def student_mismatch_reason(current, record, row, year=None):
+    """Compare a parsed roster row against existing student/user/record state."""
+    if current is None:
+        if row.admission_year and year is not None and row.admission_year > year:
+            return "입학년도가 대상 학년도보다 큽니다."
+        return None
+    if current["is_deleted"] or current["disabled"]:
+        return "비활성화(삭제)된 계정입니다."
+    if current["enrollment_status"] not in ("ENROLLED", "RETAINED"):
+        return "재학/유급 상태가 아닌 학생입니다."
+    if current["role"] != 0:
+        return "학생 계정이 아닙니다."
+    if current["student_uid"].casefold() != row.student_uid.casefold():
+        return "학생고유번호가 일치하지 않습니다."
+    if current["id"] != row.id:
+        return "로그인 아이디가 기존 계정과 다릅니다."
+    if (current["account_email"] or "").lower() != row.email:
+        return "계정 이메일이 기존 계정과 다릅니다."
+    if row.admission_year is not None and current["admission_year"] != row.admission_year:
+        return "입학년도가 기존 정보와 다릅니다."
+    if (current["email"] or "").lower() != row.email:
+        return "학생 이메일이 기존 정보와 다릅니다."
+    if record and record["grade"] != row.grade:
+        return "학년 변경은 명렬 동기화로 처리할 수 없습니다."
+    if record and record["record_status"] not in ("ACTIVE", "TRANSFERRED_IN", "RETAINED"):
+        return "비활성 학적 상태입니다."
+    return None
+
+
+def filter_roster_rows(rows, grade, class_no=None):
+    return [r for r in rows if r.grade == grade and (class_no is None or r.class_no == class_no)]
+
+
 async def place_student(cur, row, year, year_id, pw, sync):
     await cur.execute(
         """SELECT s.student_id,s.student_uid,s.email,s.enrollment_status,s.is_deleted,
@@ -106,30 +139,23 @@ async def place_student(cur, row, year, year_id, pw, sync):
     )
     current = await cur.fetchone()
     if current:
-        if (
-            not sync
-            or current["is_deleted"]
-            or current["disabled"]
-            or current["enrollment_status"] not in ("ENROLLED", "RETAINED")
-            or current["role"] != 0
-            or current["student_uid"].casefold() != row.student_uid.casefold()
-            or current["id"] != row.id
-            or (current["account_email"] or "").lower() != row.email
-            or (row.admission_year is not None and current["admission_year"] != row.admission_year)
-            or current["email"].lower() != row.email
-        ):
-            raise AppException(ErrorCode.CONFLICT, "기존 학생과 명단의 계정 정보가 일치하지 않습니다.")
         sid = current["student_id"]
+        if not sync:
+            raise AppException(ErrorCode.CONFLICT, "기존 학생과 명단의 계정 정보가 일치하지 않습니다.")
         await cur.execute(
             """SELECT grade,record_status FROM student_academic_records
             WHERE student_id=%s AND year_id=%s FOR UPDATE""",
             (sid, year_id),
         )
         record = await cur.fetchone()
-        if record and (
-            record["grade"] != row.grade or record["record_status"] not in ("ACTIVE", "TRANSFERRED_IN", "RETAINED")
-        ):
-            raise AppException(ErrorCode.CONFLICT, "학년 변경과 비활성 학적은 명렬 동기화로 처리할 수 없습니다.")
+        mismatch = student_mismatch_reason(current, record, row, year)
+        if mismatch:
+            code_msg = (
+                "학년 변경과 비활성 학적은 명렬 동기화로 처리할 수 없습니다."
+                if record and mismatch in ("학년 변경은 명렬 동기화로 처리할 수 없습니다.", "비활성 학적 상태입니다.")
+                else "기존 학생과 명단의 계정 정보가 일치하지 않습니다."
+            )
+            raise AppException(ErrorCode.CONFLICT, code_msg)
         await cur.execute("UPDATE students SET name=%s WHERE student_id=%s", (row.name, sid))
     else:
         if row.admission_year and row.admission_year > year:

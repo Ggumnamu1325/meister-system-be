@@ -122,6 +122,19 @@ async def restore(
     return SrFormat.ok(data=data, message="사용자 계정을 복구했습니다.")
 
 
+@router.patch("/users/{user_uuid}/teacher-role")
+async def update_teacher_role(
+    request: Request,
+    user_uuid: UUID,
+    body: views.TeacherRoleUpdate,
+    actor: Actor = Depends(require_manager),
+    redis: Any = Depends(get_redis),
+) -> SrFormat[views.TeacherRoleView]:
+    await throttle(request, actor, redis)
+    data = await accounts.update_teacher_role(actor, get_client_ip(request), str(user_uuid), body)
+    return SrFormat.ok(data=data, message="교사 직책 및 위임 권한을 변경했습니다.")
+
+
 @router.post("/users/invitations", status_code=201)
 async def create_invitations(
     request: Request, body: Invitation, actor: Actor = Depends(require_manager), redis: Any = Depends(get_redis)

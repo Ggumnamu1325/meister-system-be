@@ -14,6 +14,7 @@ from schemas.auth import UploadTicketResponse
 from schemas.common import SrFormat
 from schemas.volunteer_actions import (
     BatchGrantView,
+    PenaltyBatchCreate,
     PenaltyCreate,
     RecordBatchGrant,
     RecordGrant,
@@ -81,6 +82,20 @@ async def disciplinary(
 ):
     return SrFormat[RecordView].ok(
         data=await service.register_disciplinary(conn, actor, payload, request=request), status_code=201
+    )
+
+
+@volunteer_awards_router.post("/penalty-offset/batch", status_code=201, response_model=SrFormat[BatchGrantView])
+async def disciplinary_batch(
+    request: Request,
+    payload: PenaltyBatchCreate,
+    actor: Annotated[Actor, Depends(require_roles("teacher", "admin"))],
+    conn: Db,
+    redis: Redis,
+):
+    rows = await service.register_disciplinary_batch(conn, actor, payload, request=request)
+    return SrFormat[BatchGrantView].ok(
+        data=BatchGrantView(total_count=len(rows), success_count=len(rows), records=rows), status_code=201
     )
 
 

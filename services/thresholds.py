@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+from decimal import ROUND_DOWN, Decimal
 
 from asyncmy.cursors import DictCursor
 from asyncmy.errors import IntegrityError
@@ -7,7 +8,7 @@ from core.audit import record_audit_log
 from core.exceptions import AppException, ErrorCode
 from schemas.common import now_kst_iso
 from schemas.thresholds import Threshold
-from services.calculator import calculate_student_certification
+from services.calculator import calculate_student_certification, to_decimal
 
 
 @asynccontextmanager
@@ -84,19 +85,29 @@ async def evaluate_grade(conn, year, grade, areas, submissions, merits, **kwargs
 
 async def save_thresholds(conn, actor, body, ip_address):
     grouped = body.grouped()
+    modes = body.row_modes()
     details = {
         "year": body.year,
+        "mode": body.mode,
         "areas": [
-            {"area_id": area, "grade": grade, **{key: str(value) for key, value in levels.items()}}
+            {
+                "area_id": area,
+                "grade": grade,
+                "mode": modes[area, grade],
+                **{key: str(value) for key, value in levels.items()},
+            }
             for (area, grade), levels in grouped.items()
         ],
     }
     async with transaction(conn, actor, "SET_THRESHOLDS", body.year, ip_address, details) as cur:
         year_id = await lock_year(cur, body.year)
-        await cur.execute("SELECT area_id,grade FROM certification_areas WHERE year_id=%s FOR UPDATE", (year_id,))
-        areas = {r["area_id"]: r["grade"] for r in await cur.fetchall()}
+        await cur.execute(
+            "SELECT area_id,grade,max_score FROM certification_areas WHERE year_id=%s FOR UPDATE", (year_id,)
+        )
+        areas = {r["area_id"]: r for r in await cur.fetchall()}
         for index, ((area, grade), levels) in enumerate(grouped.items()):
-            if areas.get(area) not in (0, grade):
+            area_row = areas.get(area)
+            if area_row is None or area_row["grade"] not in (0, grade):
                 raise AppException(ErrorCode.VALIDATION_ERROR, "해당 연도·학년의 영역이 아닙니다.")
             await cur.execute(
                 """SELECT s_threshold_pct,a_threshold_pct,b_threshold_pct,s_min_score,a_min_score,b_min_score
@@ -104,14 +115,41 @@ async def save_thresholds(conn, actor, body, ip_address):
                 (year_id, grade, area),
             )
             details["areas"][index]["previous"] = await cur.fetchone()
-            cuts = (levels["S"], levels["A"], levels["B"])
-            await cur.execute(
-                """INSERT INTO area_grade_thresholds
-                (year_id,grade,area_id,s_threshold_pct,a_threshold_pct,b_threshold_pct)
-                VALUES (%s,%s,%s,%s,%s,%s) ON DUPLICATE KEY UPDATE
-                s_threshold_pct=%s,a_threshold_pct=%s,b_threshold_pct=%s""",
-                (year_id, grade, area, *cuts, *cuts),
-            )
+            if modes[area, grade] == "RAW_SCORE":
+                max_score = to_decimal(area_row.get("max_score"), "0")
+                if max_score <= 0:
+                    raise AppException(
+                        ErrorCode.VALIDATION_ERROR, "영역 만점이 0 이하이면 원점수 급간을 설정할 수 없습니다."
+                    )
+                s_raw, a_raw, b_raw = levels["S"], levels["A"], levels["B"]
+                if s_raw > max_score:
+                    raise AppException(ErrorCode.VALIDATION_ERROR, "원점수 급간은 영역 만점을 초과할 수 없습니다.")
+                pct_cuts = tuple(
+                    ((raw / max_score) * Decimal(100)).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
+                    for raw in (s_raw, a_raw, b_raw)
+                )
+                raw_cuts = (s_raw, a_raw, b_raw)
+                details["areas"][index]["computed_pct"] = dict(zip("SAB", (str(p) for p in pct_cuts)))
+                await cur.execute(
+                    """INSERT INTO area_grade_thresholds
+                    (year_id,grade,area_id,s_threshold_pct,a_threshold_pct,b_threshold_pct,
+                     s_min_score,a_min_score,b_min_score)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) ON DUPLICATE KEY UPDATE
+                    s_threshold_pct=%s,a_threshold_pct=%s,b_threshold_pct=%s,
+                    s_min_score=%s,a_min_score=%s,b_min_score=%s""",
+                    (year_id, grade, area, *pct_cuts, *raw_cuts, *pct_cuts, *raw_cuts),
+                )
+            else:
+                cuts = (levels["S"], levels["A"], levels["B"])
+                await cur.execute(
+                    """INSERT INTO area_grade_thresholds
+                    (year_id,grade,area_id,s_threshold_pct,a_threshold_pct,b_threshold_pct,
+                     s_min_score,a_min_score,b_min_score)
+                    VALUES (%s,%s,%s,%s,%s,%s,NULL,NULL,NULL) ON DUPLICATE KEY UPDATE
+                    s_threshold_pct=%s,a_threshold_pct=%s,b_threshold_pct=%s,
+                    s_min_score=NULL,a_min_score=NULL,b_min_score=NULL""",
+                    (year_id, grade, area, *cuts, *cuts),
+                )
     grades = {g for _, g in grouped}
     return {
         "year": body.year,

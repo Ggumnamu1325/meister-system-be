@@ -23,5 +23,5 @@ async def teacher_direct_grant(
 ) -> SrFormat[DirectGrantView]:
     await check_rate_limit(redis, f"rl:teacher-direct-grant:{actor.uuid}", limit=60, window_seconds=60)
     await authorize_student_access(actor, body.student_id, conn, action="teacher_direct_grant", request=request)
-    data = await grant_direct(conn, actor, body, get_client_ip(request))
+    data = await grant_direct(conn, actor, body, get_client_ip(request), activity_date=body.activity_date)
     return SrFormat.ok(data=data, status_code=201, message="교사 직접 실적이 등록되어 즉시 인정 완료되었습니다.")

@@ -520,6 +520,13 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
 ### [AUTH-05] 이메일 OTP 발송
 - **Method & Path**: `POST /api/v2/auth/send-otp`
 - **인가(RBAC)**: Public (`purpose == "email_change"`인 경우만 Bearer JWT 필수)
+- **`purpose == "register"` 분기 규칙 (A안 확장)**:
+  1. `invitation_code` 포함: 기존 V2 초대 코드 검증 로직 유지.
+  2. `admin_registration_code` 단독 포함: `ADMIN_ALLOWED_IPS` 및 상수시간 비교 검증(`403` + 감사로그), 활성 중복 이메일 거부(`409`).
+  3. 학생 명단 필드(`student_number` 4자리 `GCCN` 또는 `grade`+`class_no`+`number`): 활성 학년도 `students JOIN student_academic_records LEFT JOIN users` 대조(`LOWER(email)`, 학년/반/번호, 선택 `name`). `uuid IS NULL` 또는 `!is_deleted && password == '!UNSET_INVITE_ONLY!'`만 허용(`404` 미일치 / `409` 기가입).
+  4. 교원 명단 필드(`roster_role: "teacher"` 또는 학생 필드 없는 `name`): `teachers LEFT JOIN users` 대조(`LOWER(email)`, 선택 `name`). 동일 `uuid IS NULL` / `'!UNSET_INVITE_ONLY!'` 규칙 적용.
+  5. 코드/명단 필드 모두 미포함: 기존 하위호환 동작 유지.
+- **Request Body Optional Fields (A안)**: `invitation_code`, `admin_registration_code`, `name`, `student_number` (`^[1-3][0-9]{3}$`), `grade` (`1..3`), `class_no` (`1..99`), `number` (`1..99`), `roster_role` (`"student" | "teacher"`).
 - **Request Body JSON Schema & Example**:
   ```json
   {
@@ -613,10 +620,20 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
 
 ---
 
-### [AUTH-08] 초대 기반 회원가입 (단일 트랜잭션)
+### [AUTH-08] 회원가입 (초대 코드 / DB 명단 매칭 / 단독 관리자 코드, 단일 트랜잭션)
 - **Method & Path**: `POST /api/v2/auth/register`
-- **인가(RBAC)**: Public (유효한 초대 코드 검증)
-- **Request Body Example**:
+- **인가(RBAC)**: Public
+- **가입 분기 규칙 (A안 확장, `invitation_code`는 선택 필드)**:
+  1. **초대 코드 모드 (`invitation_code` 포함)**: 기존 V2 로직 100% 유지 (`admin` 역할 초대 시 `admin_registration_code` 2차 검증 포함).
+  2. **단독 관리자 코드 모드 (`admin_registration_code`만 포함)**: `ADMIN_ALLOWED_IPS` 및 상수시간 비교 검증(`403` + 감사로그), 중복 `id`/`email` 거부(`409`), 일회용 `register_token` 소비 후 `users (role=2, must_change_password=FALSE)` + `user_policy_consents` + 감사로그 생성.
+  3. **DB 명단 매칭 모드 (코드 없음)**:
+     - 학생(`student_number` 4자리 `GCCN` 또는 `grade`+`class_no`+`number` 또는 `roster_role="student"`): 활성 학년도 `students JOIN student_academic_records` 행을 `FOR UPDATE` 잠금하여 `email`, `name`, 학년/반/번호 대조.
+     - 교원(`roster_role="teacher"` 또는 학생 필드 없음): `teachers` 행을 `FOR UPDATE` 잠금하여 `email`, `name` 대조.
+     - `uuid IS NULL`: 중복 `id`/`email` 검증 후 `users (role=0|1, must_change_password=FALSE)` 생성 및 `students`/`teachers.uuid` 원자적 갱신(`rowcount == 1`).
+     - `uuid IS NOT NULL` && `password == '!UNSET_INVITE_ONLY!'` (`INVITE_ONLY_MARKER`): `id` 중복 검증 후 `users`의 `id`, `password`, `must_change_password=FALSE`, `password_changed_at=NOW()`를 원자적으로 활성화(`rowcount == 1`, `user_policy_consents` `ON DUPLICATE KEY UPDATE`).
+     - 미일치 시 `404 NOT_FOUND`, 기가입/비활성 계정은 `409 CONFLICT`.
+- **Request Body Optional Fields (A안)**: `invitation_code`, `admin_registration_code`, `student_number` (`^[1-3][0-9]{3}$`), `grade` (`1..3`), `class_no` (`1..99`), `number` (`1..99`), `roster_role` (`"student" | "teacher"`).
+- **Request Body Example (초대 코드 모드)**:
   ```json
   {
     "invitation_code": "INV-2026-BSSM-STUDENT-A1B2",
@@ -624,6 +641,22 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
     "password": "Password123!",
     "name": "이학생",
     "email": "newstudent01@bssm.hs.kr",
+    "register_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.register_token_sample",
+    "terms_agreed": true,
+    "terms_version": "2026-12-21",
+    "privacy_agreed": true,
+    "privacy_version": "2026-12-21"
+  }
+  ```
+- **Request Body Example (DB 학생 명단 매칭 모드)**:
+  ```json
+  {
+    "roster_role": "student",
+    "student_number": "2107",
+    "id": "student2107",
+    "password": "Password123!",
+    "name": "김민준",
+    "email": "student2107@bssm.hs.kr",
     "register_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.register_token_sample",
     "terms_agreed": true,
     "terms_version": "2026-12-21",
@@ -1609,39 +1642,64 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
 ### [YRC-11] 학년·영역별 동적 등급 급간 설정/저장
 - **Method & Path**: `PUT /api/v2/criteria/grade-thresholds`
 - **인가(RBAC)**: 관리자 전용
+- **입력 모드 (`mode`, BE-2 확장)**:
+  - `PERCENT` (기본값): 각 행에 `s_threshold_pct`, `a_threshold_pct`, `b_threshold_pct` (0~100%) 지정. 저장 시 `s_min_score`, `a_min_score`, `b_min_score`는 `NULL`로 초기화됩니다.
+  - `RAW_SCORE`: 각 행에 `s_min_score`, `a_min_score`, `b_min_score` (0~9999.99, 소수 2자리) 지정. 상위 `mode` 생략 시 모든 행이 `*_min_score`만 포함하면 `RAW_SCORE`로 추론됩니다.
+    - 대상 영역의 `max_score > 0`, `s_min_score <= max_score`, `S > A > B` 엄격 내림차순을 검증하며, `*_threshold_pct = ((raw / max_score) * 100)` 소수 둘째 자리 내림(`ROUND_DOWN`) 값을 함께 저장합니다.
+    - `calculator.calculate_area_grade`는 세 개의 `*_min_score`가 모두 존재할 때 원점수 직접 비교를 우선 수행합니다.
+  - **거부 조건 (`400 VALIDATION_ERROR`)**: 모드별 필수 3개 값 누락, `*_threshold_pct`와 `*_min_score` 혼용, `mode="PERCENT"`에 `*_min_score` 전달, `mode="RAW_SCORE"`에 행 `mode="PERCENT"` 또는 `Level` 형식 혼용, 음수/동률/역전 경계값.
 - **Request Body JSON Schema**:
   ```json
   {
     "type": "object",
     "properties": {
       "year": { "type": "integer", "description": "대상 학년도" },
-      "grade": { "type": "integer", "enum": [1, 2, 3], "description": "학년 (1, 2, 3)" },
+      "grade": { "type": "integer", "enum": [0, 1, 2, 3], "description": "학년 (0은 공통, 1~3학년)" },
+      "mode": { "type": "string", "enum": ["PERCENT", "RAW_SCORE"], "default": "PERCENT", "description": "일괄 입력 모드" },
       "thresholds": {
         "type": "array",
         "items": {
-          "type": "object",
-          "properties": {
-            "area_id": { "type": "integer" },
-            "grade_level": { "type": "string", "enum": ["S", "A", "B"] },
-            "min_score": { "type": "number" },
-            "max_score": { "type": "number" }
-          },
-          "required": ["area_id", "grade_level", "min_score"]
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "area_id": { "type": "integer" },
+                "grade": { "type": "integer", "enum": [0, 1, 2, 3] },
+                "mode": { "type": "string", "enum": ["PERCENT", "RAW_SCORE"] },
+                "s_threshold_pct": { "type": "number", "nullable": true },
+                "a_threshold_pct": { "type": "number", "nullable": true },
+                "b_threshold_pct": { "type": "number", "nullable": true },
+                "s_min_score": { "type": "number", "nullable": true },
+                "a_min_score": { "type": "number", "nullable": true },
+                "b_min_score": { "type": "number", "nullable": true }
+              },
+              "required": ["area_id", "grade"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "area_id": { "type": "integer" },
+                "grade_level": { "type": "string", "enum": ["S", "A", "B"] },
+                "min_score": { "type": "number" },
+                "max_score": { "type": "number" }
+              },
+              "required": ["area_id", "grade_level", "min_score"]
+            }
+          ]
         }
       }
     },
-    "required": ["year", "grade", "thresholds"]
+    "required": ["year", "thresholds"]
   }
   ```
-- **Request Body Example**:
+- **Request Body Example (`RAW_SCORE` 모드)**:
   ```json
   {
     "year": 2026,
     "grade": 2,
+    "mode": "RAW_SCORE",
     "thresholds": [
-      { "area_id": 1, "grade_level": "S", "min_score": 90.0, "max_score": 100.0 },
-      { "area_id": 1, "grade_level": "A", "min_score": 80.0, "max_score": 89.9 },
-      { "area_id": 1, "grade_level": "B", "min_score": 70.0, "max_score": 79.9 }
+      { "area_id": 1, "grade": 2, "s_min_score": 90.0, "a_min_score": 80.0, "b_min_score": 70.0 }
     ]
   }
   ```
@@ -2124,7 +2182,7 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
 ### [SUB-11] 교사 역량 실적 임의 직접 등록 (즉시 인정)
 - **Method & Path**: `POST /api/v2/submissions/direct`
 - **인가(RBAC)**: 교사 전체 (`role == "teacher"`, 학급 제한 없음 — 부여 즉시 인정 완료 `status_code=3`, 일회용 임시 항목 선택 시 사용 즉시 소비 `is_consumed=TRUE`)
-- **Request Body JSON Schema**:
+- **Request Body JSON Schema** (BE-3 확장: `activity_date` 선택 필드 지원, `camelCase` 별칭 `studentId`/`itemId`/`detail`/`activityDate` 호환):
   ```json
   {
     "type": "object",
@@ -2132,7 +2190,8 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
       "student_id": { "type": "integer", "description": "학생 고유 ID" },
       "item_id": { "type": "integer", "description": "세부 평가 항목 ID (일회용 임시 항목 포함)" },
       "score": { "type": "number", "description": "인정 점수" },
-      "content": { "type": "string", "description": "실적 및 부여 사유" }
+      "content": { "type": "string", "description": "실적 및 부여 사유" },
+      "activity_date": { "type": "string", "format": "date", "nullable": true, "description": "활동 일자 (YYYY-MM-DD, 선택; 미지정 시 서버 기본값 적용)" }
     },
     "required": ["student_id", "item_id", "score"]
   }
@@ -2143,7 +2202,8 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
     "student_id": 101,
     "item_id": 205,
     "score": 50.0,
-    "content": "2026 지방기능경기대회 은상 수상에 따른 실적 직접 부여"
+    "content": "2026 지방기능경기대회 은상 수상에 따른 실적 직접 부여",
+    "activity_date": "2026-05-20"
   }
   ```
 - **Response Body (`201 Created`)**:
@@ -2175,28 +2235,54 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
 ### [SUB-12] 다중 학생 일괄 실적 등록 (즉시 인정)
 - **Method & Path**: `POST /api/v2/submissions/batch`
 - **인가(RBAC)**: 교사 전체 (`role == "teacher"`, 학급 제한 없음 — 부여 즉시 인정 완료 `status_code=3`)
-- 학생 ID는 중복 없이 1~100개를 받습니다. 일회용 임시 항목은 개별 직접 부여에서만 사용할 수 있습니다.
-- 부분 실패는 failed_student_ids와 failures 배열로 반환합니다. 유효한 학생은 각각 독립적으로 실적·감사 트랜잭션을 완료합니다.
+- 두 가지 요청 모드 중 하나만 상호배타적으로 사용합니다 (BE-3 확장):
+  1. **레거시 동일 점수 모드**: `student_ids` (중복 없는 1~100개) + `score` 필수 (`entries` 생략).
+  2. **개별 엔트리 모드 (`entries`)**: 학생별 상이한 `score`/`content`/`activity_date`/`comment` 지정 가능 (1~100개, `student_ids`/`score` 생략). 각 엔트리는 `student_id` XOR `student_uuid` 필수이며 중복 `student_id`/`student_uuid`는 거부합니다. 미존재 `student_uuid`는 `USER_NOT_FOUND` 실패 항목으로 기록됩니다.
+- 일회용 임시 항목은 개별 직접 부여에서만 사용할 수 있습니다.
+- 부분 실패는 `failed_student_ids` (null 제외)와 `failures` (`student_id?`, `student_uuid?`, `code`) 배열로 반환합니다. 유효한 학생은 각각 독립적으로 실적·감사 트랜잭션을 완료합니다.
 - **Request Body JSON Schema**:
   ```json
   {
     "type": "object",
     "properties": {
       "item_id": { "type": "integer" },
-      "score": { "type": "number" },
-      "student_ids": { "type": "array", "items": { "type": "integer" } },
-      "content": { "type": "string" }
+      "score": { "type": "number", "nullable": true, "description": "student_ids 모드 전용" },
+      "student_ids": { "type": "array", "items": { "type": "integer" }, "nullable": true, "description": "entries 미사용 시 필수" },
+      "entries": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 100,
+        "nullable": true,
+        "description": "student_ids/score 미사용 시 필수. 학생별 개별 점수·사유·활동일 부여",
+        "items": {
+          "type": "object",
+          "properties": {
+            "student_id": { "type": "integer", "nullable": true },
+            "student_uuid": { "type": "string", "nullable": true },
+            "score": { "type": "number", "minimum": 0, "maximum": 999.99 },
+            "content": { "type": "string", "nullable": true },
+            "activity_date": { "type": "string", "format": "date", "nullable": true },
+            "comment": { "type": "string", "nullable": true }
+          },
+          "required": ["score"]
+        }
+      },
+      "content": { "type": "string", "nullable": true },
+      "activity_date": { "type": "string", "format": "date", "nullable": true },
+      "comment": { "type": "string", "nullable": true }
     },
-    "required": ["item_id", "score", "student_ids"]
+    "required": ["item_id"]
   }
   ```
-- **Request Body Example**:
+- **Request Body Example (`entries` 모드)**:
   ```json
   {
     "item_id": 210,
-    "score": 30.0,
-    "student_ids": [101, 102, 103, 104],
-    "content": "SW 동아리 교내 해커톤 우수 프로젝트 선정 단체 실적 부여"
+    "activity_date": "2026-05-15",
+    "entries": [
+      { "student_id": 101, "score": 30.0, "content": "금상" },
+      { "student_uuid": "550e8400-e29b-41d4-a716-446655440000", "score": 20.0, "content": "은상" }
+    ]
   }
   ```
 - **Response Body (`200 OK`)**:
@@ -2206,9 +2292,10 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
     "code": "SUCCESS",
     "message": "다중 학생 일괄 실적이 성공적으로 등록되었습니다.",
     "data": {
-      "registered_count": 4,
+      "registered_count": 2,
       "failed_count": 0,
-      "failed_student_ids": []
+      "failed_student_ids": [],
+      "failures": []
     },
     "metadata": null,
     "status_code": 200,
@@ -3301,6 +3388,7 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
 ### [VOL-14] 교사 직접 단일 학생 봉사시간 부여
 - **Method & Path**: `POST /api/v2/volunteer/records/grant`
 - **인가(RBAC)**: 모든 교사 및 관리자
+- **BE-4c 확장 (`location_type`)**: `"INSCHOOL"` 또는 `"OUTSCHOOL"` 허용 (기본 `"INSCHOOL"`). 단, `category == "ASSISTANT"`인 도우미 활동은 `"INSCHOOL"`만 허용되며 `"OUTSCHOOL"` 지정 시 검증 에러(`"도우미 활동은 교내 봉사만 가능합니다."`)를 반환합니다.
 - **Request Body Example**:
   ```json
   {
@@ -3346,6 +3434,7 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
 ### [VOL-15] 교사 다중 학생 일괄 봉사시간 부여
 - **Method & Path**: `POST /api/v2/volunteer/records/batch-grant`
 - **인가(RBAC)**: 교사 및 관리자
+- **BE-4c 확장 (`location_type`)**: `"INSCHOOL"` 또는 `"OUTSCHOOL"` 허용 (기본 `"INSCHOOL"`). `category == "ASSISTANT"`는 `"INSCHOOL"`만 허용됩니다.
 - **Request Body Example**:
   ```json
   {
@@ -3607,6 +3696,55 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
   - `403 FORBIDDEN`: 권한 부족
   - `403 FORBIDDEN_CLASS_ACCESS`: 타 학급 담임의 접근 차단
   - `503 SERVICE_UNAVAILABLE`: Redis/DB 일시적 장애 또는 Fail-Closed 차단
+
+---
+
+
+### [VOL-21-A] 징계(선도) 봉사활동 일괄 등록 (졸업 실적 제외) (BE-4b)
+- **Method & Path**: `POST /api/v2/volunteer/penalty-offset/batch`
+- **인가(RBAC)**: 담당 정담임/부담임(본인 학급 범위), 관리자(`admin`)
+- **트랜잭션 정책**: 중복 없는 `student_ids`(1~100명)를 정렬하여 `FOR UPDATE` 잠금 후 단일 원자 트랜잭션으로 일괄 등록합니다. 한 명이라도 검증/권한 실패 시 전체 롤백됩니다.
+- **Request Body Example**:
+  ```json
+  {
+    "student_ids": [101, 102],
+    "volunteer_hours": 5.0,
+    "activity_date": "2026-11-16",
+    "reason": "선도위원회 처분에 따른 교내 징계(선도) 봉사활동 5시간 이수 완료"
+  }
+  ```
+- **Response Body (`201 Created`)**:
+  ```json
+  {
+    "status": 201,
+    "code": "SUCCESS",
+    "message": "징계(선도) 봉사활동이 일괄 등록되었습니다.",
+    "data": {
+      "total_count": 2,
+      "success_count": 2,
+      "failure_count": 0,
+      "records": [
+        {
+          "volunteer_id": 303,
+          "student_id": 101,
+          "approved_hours": 5.0,
+          "is_counted_as_volunteer": false,
+          "is_disciplinary": true
+        }
+      ]
+    },
+    "metadata": null,
+    "status_code": 201,
+    "success": true,
+    "error": null
+  }
+  ```
+- **Error Responses**:
+  - `400 VALIDATION_ERROR`: 중복 `student_ids`, 1~100 범위 초과, `volunteer_hours > 8` 또는 필수 값 누락
+  - `401 UNAUTHORIZED`: 미인증
+  - `403 FORBIDDEN`: 권한 부족
+  - `403 FORBIDDEN_CLASS_ACCESS`: 타 학급 담임의 접근 차단
+  - `503 SERVICE_UNAVAILABLE`: Redis/DB 장애
 
 ---
 
@@ -3918,6 +4056,44 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
 - **Error Responses**:
   - `400 INVALID_POINT_SIGN`: 상벌점 유형과 부호 불일치
   - `404 NOT_FOUND`: 존재하지 않는 생활규정 코드
+
+---
+
+### [PNT-02-A] 다중 학생 상벌점 일괄 부여 (BE-4a)
+- **Method & Path**: `POST /api/v2/points/batch`
+- **인가(RBAC)**: 교사 전용 (`role == "teacher"`, 관리자 `admin` 부여 불가 — 시도 시 `403 FORBIDDEN`)
+- **트랜잭션 정책**: 중복 없는 `student_ids`(1~100명)를 정렬하여 `FOR UPDATE` 잠금 후 단일 원자 트랜잭션으로 상벌점/로그/감사/임계치 알림을 일괄 반영합니다. 한 명이라도 검증 실패 시 전체 롤백됩니다.
+- **Request Body Example**:
+  ```json
+  {
+    "student_ids": [101, 102],
+    "rule_code": "DM-05",
+    "reason": "소프트웨어 실습실 안전수칙 위반",
+    "occurred_at": "2026-11-16",
+    "related_area": "인성/직업의식"
+  }
+  ```
+- **Response Body (`201 Created`)**:
+  ```json
+  {
+    "status": 201,
+    "code": "SUCCESS",
+    "message": "상벌점이 일괄 등록되었습니다.",
+    "data": {
+      "total_count": 2,
+      "success_count": 2,
+      "items": []
+    },
+    "metadata": null,
+    "status_code": 201,
+    "success": true,
+    "error": null
+  }
+  ```
+- **Error Responses**:
+  - `400 VALIDATION_ERROR`: 중복 `student_ids`, 1~100 범위 초과, 미래 일자(`occurred_at > kst_today()`)
+  - `403 FORBIDDEN`: 교사 권한 부재 또는 접근 불가 학생 포함
+  - `404 NOT_FOUND`: 존재하지 않는 생활규정 코드 또는 학생
 
 ---
 
@@ -4770,6 +4946,8 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
           "grade": 2,
           "class_no": 1,
           "number": 5,
+          "position": null,
+          "delegated_permissions": [],
           "created_at": "2026-03-02T08:00:00+09:00"
         }
       ]
@@ -4784,6 +4962,7 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
     "error": null
   }
   ```
+- **참고 (BE-1 확장)**: 교원(`role == "teacher"`) 계정인 경우 활성 학년도 `teacher_yearly_assignments` 및 `teacher_delegated_permissions` 기준으로 `grade`, `class_no`, `position`(`"정담임" | "부담임" | "일반교사" | null`), `delegated_permissions`(`list[str]`)가 함께 채워집니다.
 - **Error Responses**:
   - `401 UNAUTHORIZED`: 미인증
   - `403 FORBIDDEN`: 관리자 권한 부재
@@ -4922,6 +5101,54 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
   - `403 FORBIDDEN`: 관리자 전용
   - `404 NOT_FOUND`: 사용자 부재
   - `503 SERVICE_UNAVAILABLE`: 복구 실패
+
+### [USER-05-A] 교원 직책·담임 학급·위임 권한 수정 (BE-1)
+- **Method & Path**: `PATCH /api/v2/admin/users/{user_uuid}/teacher-role`
+- **인가(RBAC)**: 관리자 전용
+- **Path Parameters**:
+  - `user_uuid`: string (UUID, 교원 계정 고유 UUID)
+- **검증 및 트랜잭션 규칙**:
+  - `position`: `"정담임" | "부담임" | "일반교사"`. `"일반교사"`는 `grade`, `class_no` 모두 `null`이어야 하며 `"정담임"`/`"부담임"`은 둘 다 필수입니다.
+  - `delegated_permissions`: 중복 불허 (`"EXCEL_UPLOAD" | "BATCH_CONFIRM" | "COMMITTEE_DELIBERATE" | "DEMERIT_ALERT_RECEIVER"`).
+  - 단일 `operation(ROLE_CHANGE)` 트랜잭션 내에서 대상 학년도(`year` 미지정 시 `ACTIVE`, `CLOSED`는 `INACTIVE_YEAR` 거부) 및 교원 행을 잠금 처리합니다. `"정담임"`/`"부담임"` 지정 시 기존 동일 `(year_id, grade, class, position)` 활성 교사를 자동 비활성화(`is_active=FALSE`)하고, `teacher_yearly_assignments` upsert 및 `teacher_delegated_permissions` 동기화, 감사 로그(`before`/`after` 및 권한 변경 시 `DELEGATED_PERMISSION_CHANGE`)를 기록합니다.
+- **Request Body Example**:
+  ```json
+  {
+    "year": 2026,
+    "position": "정담임",
+    "grade": 2,
+    "class_no": 1,
+    "delegated_permissions": ["EXCEL_UPLOAD", "BATCH_CONFIRM"]
+  }
+  ```
+- **Response Body (`200 OK`)**:
+  ```json
+  {
+    "status": 200,
+    "code": "SUCCESS",
+    "message": "요청이 성공적으로 처리되었습니다.",
+    "data": {
+      "user_uuid": "550e8400-e29b-41d4-a716-446655440000",
+      "teacher_id": 12,
+      "year": 2026,
+      "position": "정담임",
+      "grade": 2,
+      "class_no": 1,
+      "delegated_permissions": ["EXCEL_UPLOAD", "BATCH_CONFIRM"],
+      "updated_at": "2026-12-27T12:00:00+09:00"
+    },
+    "metadata": null,
+    "status_code": 200,
+    "success": true,
+    "error": null
+  }
+  ```
+- **Error Responses**:
+  - `400 VALIDATION_ERROR` / `INACTIVE_YEAR`: 직책·학급 조합 오류, 중복 권한, 마감(`CLOSED`) 학년도
+  - `401 UNAUTHORIZED`: 미인증
+  - `403 FORBIDDEN`: 관리자 전용
+  - `404 NOT_FOUND`: 미존재 또는 교원이 아닌 계정
+  - `503 SERVICE_UNAVAILABLE`: DB/Redis 장애
 
 ### [USER-06] 회원가입 초대 코드 발급
 - **Method & Path**: `POST /api/v2/admin/users/invitations`
@@ -5087,17 +5314,73 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
   - `403 FORBIDDEN`: 관리자 전용
   - `503 SERVICE_UNAVAILABLE`: NEIS 서버 응답 없음
 
+### [NEIS-02-A] NEIS 학급 학생 명렬 Diff 미리보기 (BE-5)
+- **Method & Path**: `GET /api/v2/admin/neis/classes/{grade}/{class_no}/preview`
+- **인가(RBAC)**: 관리자 전용
+- **Path / Query Parameters**:
+  - `grade`: int (`1..3`, 필수)
+  - `class_no`: int (`1..127`, 필수)
+  - `year`: int (선택, 미지정 시 활성 학년도)
+- **동작 규칙**: 서버 인박스(`/run/meister/neis/{year}.xlsx`, 비심볼릭 링크)가 존재하면 파싱하여 현재 DB와 Diff 비교(`roster_source: "INBOX"`)하고, 없으면 현재 DB 학급 학생만 `status: "UNCHANGED"`로 반환(`roster_source: "DB_ONLY"`)합니다.
+- **Response Body (`200 OK`)**:
+  ```json
+  {
+    "status": 200,
+    "code": "SUCCESS",
+    "message": "요청이 성공적으로 처리되었습니다.",
+    "data": {
+      "year": 2026,
+      "grade": 2,
+      "class_no": 1,
+      "roster_source": "INBOX",
+      "summary": {
+        "total": 20,
+        "new_count": 1,
+        "changed_count": 2,
+        "mismatch_count": 0,
+        "unchanged_count": 17
+      },
+      "items": [
+        {
+          "student_uid": "S20260001",
+          "id": "student01",
+          "name": "홍길동",
+          "grade": 2,
+          "class_no": 1,
+          "number": 1,
+          "status": "UNCHANGED",
+          "current_grade": 2,
+          "current_class_no": 1,
+          "current_number": 1,
+          "current_name": "홍길동",
+          "reason": null
+        }
+      ]
+    },
+    "metadata": null,
+    "status_code": 200,
+    "success": true,
+    "error": null
+  }
+  ```
+- **Error Responses**:
+  - `401 UNAUTHORIZED`: 미인증
+  - `403 FORBIDDEN`: 관리자 전용
+  - `503 SERVICE_UNAVAILABLE`: 명렬 파싱 또는 DB 장애
+
 ### [NEIS-03] NEIS 학생 명렬 일괄 동기화
 - **Method & Path**: `POST /api/v2/admin/neis/sync-students`
 - **인가(RBAC)**: 관리자 전용
-- **Request Body JSON Schema**:
+- **Request Body JSON Schema** (BE-5 확장: `dry_run: true` 지정 시 DB 변경 없이 Diff 결과 반환):
   ```json
   {
     "type": "object",
     "properties": {
       "year": { "type": "integer" },
       "grade": { "type": "integer", "enum": [1, 2, 3] },
-      "class_no": { "type": "integer" }
+      "class_no": { "type": "integer", "nullable": true },
+      "dry_run": { "type": "boolean", "default": false, "description": "true 시 DB 미반영 읽기 전용 Diff 미리보기" },
+      "roster_base64": { "type": "string", "nullable": true, "description": "업로드 XLSX Base64 문자열 (생략 시 서버 인박스 사용)" }
     },
     "required": ["year", "grade"]
   }
@@ -5107,19 +5390,29 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
   {
     "year": 2026,
     "grade": 2,
-    "class_no": 1
+    "class_no": 1,
+    "dry_run": true
   }
   ```
-- **Response Body (`200 OK`)**:
+- **Response Body (`200 OK`, `dry_run=true` 예시)**:
   ```json
   {
     "status": 200,
     "code": "SUCCESS",
     "message": "NEIS 학생 명렬이 동기화되었습니다.",
     "data": {
-      "synced_count": 20,
-      "updated_students": 20,
-      "new_students": 0
+      "synced_count": 0,
+      "updated_students": 2,
+      "new_students": 1,
+      "dry_run": true,
+      "summary": {
+        "total": 20,
+        "new_count": 1,
+        "changed_count": 2,
+        "mismatch_count": 0,
+        "unchanged_count": 17
+      },
+      "items": []
     },
     "metadata": null,
     "status_code": 200,
