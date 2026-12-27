@@ -39,3 +39,8 @@ async def test_rejection_restores_only_recorded_prior_state(monkeypatch, history
         result = await service.review_appeal(conn, actor, 1, body, None)
         assert result.status_code == expected and result.granted_score == history["old_score"]
         conn.commit.assert_awaited_once()
+    sql, params = next(call.args for call in cur.execute.await_args_list
+                       if "FROM submissions s JOIN students" in call.args[0])
+    assert "JOIN users u ON u.uuid=st.uuid" in sql and "u.is_deleted=FALSE" in sql
+    assert "st.retention_until >= %s" in sql and "FOR UPDATE" in sql
+    assert sql.count("%s") == len(params)
