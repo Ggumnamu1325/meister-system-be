@@ -87,3 +87,22 @@ async def test_audit_failure_rolls_back(monkeypatch):
 def test_invalid_precision_and_range(score):
     with pytest.raises(ValidationError):
         SubmissionScoreUpdate(score=score,reason="정정",version=2)
+
+
+@pytest.fixture(autouse=True)
+def stub_reauthorization(monkeypatch):
+    monkeypatch.setattr(service, "authorize_submission_access", AsyncMock())
+
+
+@pytest.mark.security
+async def test_revoked_permission_rolls_back_without_updating(monkeypatch):
+    conn, cur = db()
+    authorization = AsyncMock(side_effect=AppException(ErrorCode.FORBIDDEN))
+    monkeypatch.setattr(service, "authorize_submission_access", authorization)
+    with pytest.raises(AppException):
+        await service.update_submission_score(conn, SimpleNamespace(uuid='u', role='teacher', teachers_id=7), 5, SubmissionScoreUpdate(score=10, version=2, reason="정정"), None)
+    authorization.assert_awaited_once()
+    assert any("FOR UPDATE" in call.args[0] for call in cur.execute.await_args_list)
+    assert not any("UPDATE submissions" in call.args[0] for call in cur.execute.await_args_list)
+    conn.rollback.assert_awaited_once()
+    conn.commit.assert_not_awaited()

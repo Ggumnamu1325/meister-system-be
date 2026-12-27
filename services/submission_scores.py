@@ -1,6 +1,7 @@
 from asyncmy.cursors import DictCursor
 
 from core.audit import record_audit_log
+from core.authorization import authorize_submission_access
 from core.database import restore_autocommit_or_close, rollback_or_close
 from core.exceptions import AppException, ErrorCode
 from core.optimistic_lock import assert_optimistic_lock
@@ -39,6 +40,7 @@ async def update_submission_score(conn, actor, submission_id, body, request):
             row = await cur.fetchone()
             if not row:
                 raise AppException(ErrorCode.SUBMISSION_NOT_FOUND)
+            await authorize_submission_access(actor, submission_id, conn, action="score_modify", request=request)
             if actor.role not in ("teacher", "admin"):
                 raise AppException(ErrorCode.FORBIDDEN)
             if row["version"] != body.version:
