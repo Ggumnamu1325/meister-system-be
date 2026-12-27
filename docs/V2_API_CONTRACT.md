@@ -1281,6 +1281,39 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
   - `404 NOT_FOUND`: 대상 학년도 미존재
   - `503 SERVICE_UNAVAILABLE`: 일시적 데이터베이스 연결 오류
 
+### [YRC-03-A] 미사용 학년도 삭제
+- **Method & Path**: `DELETE /api/v2/years/{year}`
+- **인가(RBAC)**: 관리자 전용 (`role == "admin"`)
+- **Path Parameters**:
+  - `year` (int, `1000..9998`): 삭제할 학년도
+- **삭제 가능/차단 규칙**:
+  - 비활성(`status != "ACTIVE"` 및 `is_activated == false`) 복제/초안 학년도만 삭제할 수 있습니다.
+  - 다른 학년도의 원본(`source_year_id`)이거나 진급 확정(`status='CONFIRMED'`) 대상인 경우, 또는 운영 데이터(`student_academic_records`, `submissions`, 평가 항목 연동 `submissions`, `submission_import_batches`, `merits`, `volunteer_plans`, `volunteer_records`, `volunteer_import_entries`, `certification_awards`, `student_certification_snapshots`, `student_attendance`)가 1건이라도 존재하면 `409 CONFLICT`로 거부합니다.
+  - 미확정 진급 배치(`PREVIEW`/`CANCELLED`)와 복제된 기준(`scoring_rules`, `evaluation_items`, `certification_areas`)은 FK 안전 순서로 함께 삭제되며 `DELETE_YEAR` 감사로그를 기록합니다.
+- **Response Body (`200 OK`, `SrFormat[DeletedYear]`)**:
+  ```json
+  {
+    "status": 200,
+    "code": "SUCCESS",
+    "message": "학년도가 삭제되었습니다.",
+    "data": {
+      "year": 2027,
+      "deleted": true,
+      "deleted_at": "2026-12-28T03:12:00+09:00"
+    },
+    "metadata": null,
+    "status_code": 200,
+    "success": true,
+    "error": null
+  }
+  ```
+- **Error Responses**:
+  - `401 UNAUTHORIZED`: 미인증
+  - `403 FORBIDDEN`: 관리자 권한 없음
+  - `404 NOT_FOUND`: 대상 학년도 미존재
+  - `409 CONFLICT`: `ACTIVE` 학년도, 진급 확정/원본 참조, 또는 운영 데이터 존재
+  - `503 SERVICE_UNAVAILABLE`: 일시적 데이터베이스 오류
+
 ### [YRC-04] 이전 학년도 평가 기준 전체 복제 (Bug 7 해결)
 
 - 마감 연도는 복제 원본으로만 사용할 수 있다. 교사 매핑은 폐지되어 복제 건수가 0이다.
@@ -2342,6 +2375,51 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
   - `401 UNAUTHORIZED`: 토큰 미제출
   - `403 FORBIDDEN`: 권한 없음
   - `503 SERVICE_UNAVAILABLE`: 일시 장애
+
+### [SUB-13-A] NEIS 출결상황 엑셀 미리보기 (`student_attendance`)
+- **Method & Path**: `POST /api/v2/attendance/neis/preview`
+- **인가(RBAC)**: 관리자 및 `EXCEL_UPLOAD` 위임 교사
+- **Request Headers**: `Content-Type: multipart/form-data`
+- **Form Parameters**: `file` (`.xlsx`, 최대 2 MiB, `PK\x03\x04`, 수식/외부링크/오류셀 거부), `semester` (`1 | 2`, 기본 `1`), `year` (선택, 기본 활성 학년도)
+- **동작 규칙**: `학교생활기록부 출결상황`의 2행 반복 헤더·학급 배너(`(?<!\d)([1-3])\s*학년(?!도).*?(\d+)\s*반`)·페이지 푸터를 파싱하고 활성 학년도 학생 `(grade, class_no, number, name)`과 대조한 뒤 Redis 일회용 프리뷰 토큰(`neis_att_preview:<token>`, TTL 900초, `actor.uuid` + `year_id` 바인딩)을 발급합니다.
+- **Response Body (`200 OK`, `SrFormat[AttendancePreview]`)**: `preview_token`, `year`, `semester`, `grade`, `class_no`, `total_students`, `matched_count`, `unmatched_count`, `items`, `unmatched`
+
+### [SUB-13-B] NEIS 출결상황 엑셀 확정 반영
+- **Method & Path**: `POST /api/v2/attendance/neis/confirm`
+- **인가(RBAC)**: 관리자 및 `EXCEL_UPLOAD` 위임 교사
+- **Request Body (`AttendanceConfirm`)**:
+  - `preview_token` (필수, 원자적 1회 소비)
+  - `score_mode`: `"NONE"` (기본) | `"PERFECT_OR_DEDUCT"`
+  - `item_id` (선택), `perfect_score` (선택), `unexcused_absence_penalty` (기본 `0`), `unexcused_late_penalty` (기본 `0`)
+- **동작 규칙**: 단일 트랜잭션으로 `student_attendance` 테이블(마이그레이션 `0009_student_attendance`)에 일괄 upsert하고 `NEIS_ATTENDANCE_IMPORT` 감사로그를 남깁니다. `PERFECT_OR_DEDUCT` 모드에서는 학생별 `grant_direct(..., excel_import=True)`를 추가 수행합니다.
+- **Response Body (`200 OK`, `SrFormat[AttendanceConfirmResult]`)**
+
+### [SUB-13-C] 학생 출결상황 조회
+- **Method & Path**: `GET /api/v2/attendance`
+- **인가(RBAC)**: `student` (본인 전용), `teacher` (`resolve_teacher_scope` / `authorize_student_access`), `admin` (전체)
+- **Query Parameters**: `year?`, `semester?`, `grade?`, `class_no?`, `student_id?`
+- **Response Body (`200 OK`, `SrFormat[list[AttendanceRecordView]]`)**
+
+### [SUB-13-D] NEIS 학기말 성적 종합일람표 미리보기
+- **Method & Path**: `POST /api/v2/submissions/neis-grade/preview`
+- **인가(RBAC)**: 관리자 및 `EXCEL_UPLOAD` 위임 교사
+- **Request Headers**: `Content-Type: multipart/form-data`
+- **Form Parameters**: `file` (`.xlsx`, 최대 2 MiB, 수식/외부링크/오류셀 거부), `year` (선택, 기본 활성 학년도)
+- **동작 규칙**: 과목/단위수 헤더와 5행 학생 블록(`합계(원점수)` `79.00(79)` 형식 지원, `성취도`, `석차등급`, `석차`, `수강자수`)을 파싱하고 `scored_students`/`empty_students`를 집계한 뒤 Redis 일회용 프리뷰 토큰(`neis_grade_preview:<token>`, TTL 900초)을 발급합니다.
+- **Response Body (`200 OK`, `SrFormat[GradePreview]`)**: `preview_token`, `year`, `detected_year`, `detected_semester`, `grade`, `class_no`, `subjects: [{ name, credits, has_rank_grade }]`, `total_students`, `scored_students`, `empty_students`, `matched_count`, `unmatched_count`, `items`, `unmatched`
+
+### [SUB-13-E] NEIS 학기말 성적 종합일람표 확정 반영 (관리자 설정형)
+- **Method & Path**: `POST /api/v2/submissions/neis-grade/confirm`
+- **인가(RBAC)**: 관리자 및 `EXCEL_UPLOAD` 위임 교사
+- **Request Body (`GradeImportConfirm`)**:
+  - `preview_token` (필수, 원자적 1회 소비), `item_id` (필수, 활성 비임시 항목)
+  - `metric`: `"RAW_AVG" | "RAW_WEIGHTED_AVG" | "SUBJECT_RAW" | "ACHIEVEMENT" | "RANK_GRADE"`
+  - `selected_subjects`: `list[str]` (1개 이상; `SUBJECT_RAW`는 1개 필수)
+  - `scale_to_max`: `bool` (기본 `false`)
+  - `achievement_scores`: `dict["A"|"B"|"C"|"D"|"E", Decimal] | None`, `achievement_aggregation`: `"AVG" | "SUM"`
+  - `rank_grade_scores`: `dict["1".."9", Decimal] | None`, `rank_grade_aggregation`: `"AVG" | "SUM"` (빈 석차등급 자동 제외)
+- **동작 규칙**: `submission_import_batches` (`source_type='NEIS_GRADE'`)를 생성하고 `[0, item.max_score]` 범위로 클램핑된 `Decimal` 점수를 `grant_direct(..., excel_import=True)`로 일괄 부여한 뒤 `NEIS_GRADE_IMPORT` 감사로그를 남깁니다.
+- **Response Body (`200 OK`, `SrFormat[GradeImportResult]`)**
 
 ### [SUB-14] 2단계 확인평가 일괄 확정
 - **Method & Path**: `POST /api/v2/submissions/batch-confirm`
@@ -3478,6 +3556,10 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
 ### [VOL-16] 1365 및 NEIS Excel 일괄 업로드 미리보기 및 검증
 - **Method & Path**: `POST /api/v2/volunteer/records/upload-excel`
 - **인가(RBAC)**: 관리자 및 EXCEL_UPLOAD 위임 교사
+- **NEIS `학교생활기록부 봉사활동상황` 자동 감지**:
+  - 표준 6~9열 템플릿(`max_rows=501, max_cols=9`)과 100% 하위호환을 유지하며, NEIS 학교생활기록부 양식(`max_rows=2000, max_cols=15, max_total_cells=30000`)을 자동 감지합니다.
+  - 반복 헤더(내부 공백 무시)·학급 배너(`grade`, `class_no`)·빈 학생 행/페이지 푸터 건너뛰기·연속 행 carry-forward·단일/기간 일자(`2026.05.05.`, `2026.03.03. - 2026.07.15.`)·`(학교)`→`INSCHOOL`/`(개인)`→`OUTSCHOOL`·`¸`→`, ` 정규화를 지원합니다.
+  - 기간 행(`is_range=True`)은 `approved_hours <= span_days * 8` 상한 검증 및 `NEIS 공식 기간(start~end)` 기록을 적용하며, 결정적 SHA-256 키(`NEIS-<40 hex>`)로 중복 재업로드를 차단합니다.
 - **Request Headers**: `Content-Type: multipart/form-data`
 - **Form Parameters**:
   - `file`: binary (.xlsx)
@@ -4582,6 +4664,7 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
   - `file`: binary (.xlsx, 새 학년도 반편성 명렬)
   - 파일 1개와 일반 필드 최대 8개(각 4 KiB)를 받습니다. `file`과 `target_year`는 각각 한 번만 지정합니다. 기타 일반 필드는 저장하지 않습니다.
   - `target_year`: int (e.g. 2027)
+  - **포트폴리오 명렬 양식(15열) 지원**: 기존 5열 양식과 하위호환되며 `학생개인번호`를 `student_uid` 별칭으로 매핑합니다(`max_cols=15`). 개인정보 최소화 원칙에 따라 `이름`, `성별`, `생년월일`, `학생휴대폰`, `보호자*(1/2)` 열은 즉시 폐기(미저장·미로그)하되, 수식/오류셀 검증은 폐기 열 포함 전체 셀에 대해 수행합니다.
 - **Response Body (`200 OK`)**:
   ```json
   {
@@ -4975,6 +5058,7 @@ Bug 9(초대 가입 시 학적 생성 누락으로 인한 404 결함)을 원천 
 - **Form Parameters**:
   - `file`: binary (.xlsx, 학생 명단)
   - `target_year`: int (e.g. 2026)
+  - **포트폴리오 양식 안내**: `학생개인번호`를 `student_uid`로 인식하며(`max_cols=18`), `id`/`email` 열이 없는 순수 포트폴리오 명렬 양식 업로드 시 `400 VALIDATION_ERROR`(`"포트폴리오 명렬 양식에는 아이디·이메일 열이 없어 진급/명렬 배정 메뉴에서 업로드해 주세요."`)를 반환합니다. `id`/`email`이 포함된 확장 양식은 미사용 개인정보 열을 폐기하면서 정상 처리합니다.
 - **Response Body (`200 OK`)**:
   ```json
   {
