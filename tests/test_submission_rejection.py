@@ -19,9 +19,10 @@ def db(status=1, closed=False):
     conn.autocommit, conn.commit, conn.rollback = AsyncMock(), AsyncMock(), AsyncMock()
     cur.execute = AsyncMock()
     row = {"student_id": 1, "status_code": status, "granted_score": 0, "version": 1,
-           "activity_date": date(2026,4,1), "activity_grade": 3,
+           "activity_date": date(2026,4,1), "activity_grade": 3, "scope_grade": 3, "scope_class": 1,
            "data_source": "STUDENT_SUBMISSION", "approval_stage": "SUBMITTED"}
-    cur.fetchone = AsyncMock(side_effect=[{"year_id": 1}, {"status": "GRACE_PERIOD"}, row, {"is_closed": closed}])
+    cur.fetchone = AsyncMock(side_effect=[{"year_id": 1}, {"status": "GRACE_PERIOD"},
+        {"position": "정담임", "grade": 3, "class_no": 1}, row, {"is_closed": closed}])
     conn.cursor.return_value.__aenter__ = AsyncMock(return_value=cur)
     conn.cursor.return_value.__aexit__ = AsyncMock(return_value=False)
     return conn, cur
@@ -97,3 +98,42 @@ async def test_revoked_permission_rolls_back_without_updating(monkeypatch):
     assert not any("UPDATE submissions" in call.args[0] for call in cur.execute.await_args_list)
     conn.rollback.assert_awaited_once()
     conn.commit.assert_not_awaited()
+
+
+@pytest.mark.security
+async def test_changed_assignment_is_used_instead_of_cached_actor(monkeypatch):
+    conn, cur = db()
+    cur.fetchone.side_effect = [
+        {"year_id": 1}, {"status": "GRACE_PERIOD"},
+        {"position": "정담임", "grade": 3, "class_no": 2},
+        {"student_id": 1, "scope_grade": 3, "scope_class": 1},
+    ]
+    actor = SimpleNamespace(uuid="u", role="teacher", teachers_id=7, year_id=1,
+                            position="정담임", grade=3, class_no=1)
+    auth = AsyncMock()
+    monkeypatch.setattr(service, "authorize_submission_access", auth)
+    with pytest.raises(AppException) as error:
+        await service.reject_submission(conn, actor, 5,
+            SubmissionRejection(status_code=4, comment="검토", version=1), None)
+    assert error.value.error_code == ErrorCode.FORBIDDEN_CLASS_ACCESS
+    assert auth.await_args.args[0].class_no == 2
+    assert actor.class_no == 1
+    assert any("teacher_yearly_assignments" in call.args[0] and "FOR SHARE" in call.args[0]
+               for call in cur.execute.await_args_list)
+    assert not any("UPDATE submissions" in call.args[0] for call in cur.execute.await_args_list)
+    conn.rollback.assert_awaited_once()
+
+
+@pytest.mark.security
+async def test_revoked_teacher_assignment_is_rejected_before_submission_lock():
+    conn, cur = db()
+    cur.fetchone.side_effect = [{"year_id": 1}, {"status": "GRACE_PERIOD"},
+                                {"position": None, "grade": None, "class_no": None}]
+    actor = SimpleNamespace(uuid="u", role="teacher", teachers_id=7, year_id=1,
+                            position="정담임", grade=3, class_no=1)
+    with pytest.raises(AppException) as error:
+        await service.reject_submission(conn, actor, 5,
+            SubmissionRejection(status_code=4, comment="검토", version=1), None)
+    assert error.value.error_code == ErrorCode.FORBIDDEN_EVALUATOR
+    assert not any("FROM submissions s JOIN students" in call.args[0] for call in cur.execute.await_args_list)
+    conn.rollback.assert_awaited_once()
