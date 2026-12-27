@@ -73,6 +73,7 @@ from schemas.auth import (
     VerifyOtpRequest,
 )
 from schemas.common import SrFormat, now_kst_iso
+from services.account_imports import INVITE_ONLY_MARKER
 
 auth_router = APIRouter(prefix="/auth", tags=["Part A - Platform & Auth"])
 logger = logging.getLogger("meister.auth")
@@ -608,7 +609,21 @@ async def send_otp(
     should_dispatch = True
     email_change_actor: Actor | None = None
     inv_code = (req.invitation_code or "").strip().upper() if req.purpose == "register" else ""
-    if req.purpose in ("email_change", "forgot_password") or (req.purpose == "register" and inv_code):
+    admin_code = (req.admin_registration_code or "").strip() if req.purpose == "register" else ""
+    req_name = (req.name or "").strip() if req.purpose == "register" else ""
+    has_student_fields = req.purpose == "register" and (
+        req.student_number is not None
+        or (req.grade is not None and req.class_no is not None and req.number is not None)
+        or req.roster_role == "student"
+    )
+    has_teacher_fields = (
+        req.purpose == "register"
+        and not has_student_fields
+        and (req.roster_role == "teacher" or bool(req_name))
+    )
+    if req.purpose in ("email_change", "forgot_password") or (
+        req.purpose == "register" and (inv_code or admin_code or has_student_fields or has_teacher_fields)
+    ):
         async with acquire_db(request=request) as conn:
             if req.purpose == "email_change":
                 if not credentials or not credentials.credentials:
@@ -634,6 +649,97 @@ async def send_otp(
                     )
                     if not await cur.fetchone():
                         raise AppException(ErrorCode.NOT_FOUND, "유효하지 않거나 만료된 초대 코드입니다.")
+            elif req.purpose == "register" and admin_code:
+                cfg = get_settings()
+                if cfg.ADMIN_ALLOWED_IPS and not is_ip_in_allowlist(client_ip, cfg.ADMIN_ALLOWED_IPS):
+                    await record_audit_log(
+                        conn,
+                        actor={"uuid": None, "id": email, "role": "anonymous"},
+                        action_type=AuditAction.ADMIN_IP_DENIED,
+                        target_type="admin_access",
+                        target_id=request.url.path,
+                        ip_address=client_ip,
+                        details={"path": request.url.path, "method": request.method},
+                    )
+                    raise AppException(
+                        ErrorCode.FORBIDDEN,
+                        "허용되지 않은 IP 주소에서는 관리자 기능에 접근할 수 없습니다.",
+                    )
+                expected_admin_code = (cfg.ADMIN_REGISTRATION_CODE or "").strip()
+                if not expected_admin_code or not constant_time_equals(admin_code, expected_admin_code):
+                    await record_audit_log(
+                        conn,
+                        actor={"uuid": None, "id": email, "role": "anonymous"},
+                        action_type=AuditAction.ADMIN_REGISTER_FAILED,
+                        target_type="admin_register",
+                        target_id=email,
+                        ip_address=client_ip,
+                        details={"reason": "invalid_admin_registration_code"},
+                    )
+                    raise AppException(
+                        ErrorCode.FORBIDDEN,
+                        "관리자 계정 가입에는 유효한 관리자 등록 코드가 필요합니다.",
+                    )
+                async with conn.cursor(**_cursor_kwargs()) as cur:
+                    await cur.execute(
+                        "SELECT uuid FROM users WHERE LOWER(email) = %s AND is_deleted = FALSE LIMIT 1",
+                        (email,),
+                    )
+                    if await cur.fetchone():
+                        raise AppException(ErrorCode.DUPLICATE_LOGIN_ID, "이미 사용 중인 이메일 주소입니다.")
+                user_name = req_name or "관리자"
+            elif req.purpose == "register" and has_student_fields:
+                if req.grade is None or req.class_no is None or req.number is None:
+                    raise AppException(ErrorCode.VALIDATION_ERROR, "학생 명단 가입에는 학번(또는 학년·반·번호)이 필요합니다.")
+                async with conn.cursor(**_cursor_kwargs()) as cur:
+                    await cur.execute(
+                        """
+                        SELECT s.student_id, s.uuid, s.name,
+                               u.password AS user_password, u.is_deleted AS user_deleted
+                        FROM students s
+                        JOIN student_academic_records sar ON s.student_id = sar.student_id
+                        JOIN academic_years ay ON ay.year_id = sar.year_id
+                        LEFT JOIN users u ON u.uuid = s.uuid
+                        WHERE ay.status = 'ACTIVE'
+                          AND LOWER(s.email) = %s
+                          AND sar.grade = %s AND sar.class = %s AND sar.number = %s
+                          AND COALESCE(s.is_deleted, 0) = 0
+                          AND (%s = '' OR s.name = %s)
+                        LIMIT 1
+                        """,
+                        (email, req.grade, req.class_no, req.number, req_name, req_name),
+                    )
+                    s_row = await cur.fetchone()
+                if not s_row:
+                    raise AppException(ErrorCode.NOT_FOUND, "사전 등록된 학생 명단과 일치하는 정보를 찾을 수 없습니다.")
+                if s_row["uuid"] is not None and (
+                    bool(s_row.get("user_deleted")) or s_row.get("user_password") != INVITE_ONLY_MARKER
+                ):
+                    raise AppException(ErrorCode.CONFLICT, "이미 가입이 완료된 학생 계정입니다.")
+                user_name = s_row["name"]
+            elif req.purpose == "register" and has_teacher_fields:
+                async with conn.cursor(**_cursor_kwargs()) as cur:
+                    await cur.execute(
+                        """
+                        SELECT t.teachers_id, t.uuid, t.name,
+                               u.password AS user_password, u.is_deleted AS user_deleted
+                        FROM teachers t
+                        LEFT JOIN users u ON u.uuid = t.uuid
+                        WHERE LOWER(t.email) = %s
+                          AND COALESCE(t.is_deleted, 0) = 0
+                          AND (%s = '' OR t.name = %s)
+                        LIMIT 1
+                        """,
+                        (email, req_name, req_name),
+                    )
+                    t_row = await cur.fetchone()
+                if not t_row:
+                    raise AppException(ErrorCode.NOT_FOUND, "사전 등록된 교사 명단과 일치하는 정보를 찾을 수 없습니다.")
+                if t_row["uuid"] is not None and (
+                    bool(t_row.get("user_deleted")) or t_row.get("user_password") != INVITE_ONLY_MARKER
+                ):
+                    raise AppException(ErrorCode.CONFLICT, "이미 가입이 완료된 교사 계정입니다.")
+                user_name = t_row["name"]
             elif req.purpose == "forgot_password":
                 async with conn.cursor(**_cursor_kwargs()) as cur:
                     await cur.execute(
@@ -905,8 +1011,11 @@ async def register_with_invitation(
         raise AppException(ErrorCode.UNAUTHORIZED, "유효하지 않거나 이미 사용된 가입 인증 토큰입니다.")
 
     login_id = req.id.strip()
-    inv_code = req.invitation_code.strip().upper()
+    clean_name = req.name.strip()
+    inv_code = (req.invitation_code or "").strip().upper()
+    admin_code = (req.admin_registration_code or "").strip()
     new_uuid = str(uuid.uuid4())
+    registered_uuid = new_uuid
     reg_fail_ttl = get_settings().PURPOSE_TOKEN_EXPIRE_MINUTES * 60
 
     # VULN-05: FOR UPDATE DB 락 보유 시간 최소화를 위해 트랜잭션 진입 전 bcrypt 해싱 완료
@@ -918,34 +1027,183 @@ async def register_with_invitation(
     await conn.autocommit(False)
     try:
         async with conn.cursor(**_cursor_kwargs()) as cur:
-            await cur.execute(
-                """
-                SELECT invitation_id, code, role, target_year, max_uses, used_count, is_used,
-                       expires_at, revoked_at,
-                       (expires_at <= NOW()) AS is_expired
-                FROM invitations
-                WHERE code = %s
-                LIMIT 1
-                FOR UPDATE
-                """,
-                (inv_code,),
-            )
-            inv = await cur.fetchone()
-            if (
-                not inv
-                or bool(inv.get("is_used"))
-                or bool(inv.get("is_expired"))
-                or inv.get("revoked_at") is not None
-                or int(inv.get("used_count", 0)) >= int(inv.get("max_uses", 1))
-            ):
-                mark_token_failure = True
-                raise AppException(ErrorCode.NOT_FOUND, "유효하지 않거나 만료된 초대 코드입니다.")
+            if inv_code:
+                await cur.execute(
+                    """
+                    SELECT invitation_id, code, role, target_year, max_uses, used_count, is_used,
+                           expires_at, revoked_at,
+                           (expires_at <= NOW()) AS is_expired
+                    FROM invitations
+                    WHERE code = %s
+                    LIMIT 1
+                    FOR UPDATE
+                    """,
+                    (inv_code,),
+                )
+                inv = await cur.fetchone()
+                if (
+                    not inv
+                    or bool(inv.get("is_used"))
+                    or bool(inv.get("is_expired"))
+                    or inv.get("revoked_at") is not None
+                    or int(inv.get("used_count", 0)) >= int(inv.get("max_uses", 1))
+                ):
+                    mark_token_failure = True
+                    raise AppException(ErrorCode.NOT_FOUND, "유효하지 않거나 만료된 초대 코드입니다.")
 
-            role_str = normalize_role(inv["role"])
-            role_code = role_to_code(role_str)
+                role_str = normalize_role(inv["role"])
+                role_code = role_to_code(role_str)
 
-            # H-02 & VULN-01: 중복 ID/이메일 조회(409)보다 먼저 관리자(role=2) IP 화이트리스트 + 2차 등록코드 검증
-            if role_str == "admin":
+                # H-02 & VULN-01: 중복 ID/이메일 조회(409)보다 먼저 관리자(role=2) IP 화이트리스트 + 2차 등록코드 검증
+                if role_str == "admin":
+                    cfg = get_settings()
+                    if cfg.ADMIN_ALLOWED_IPS and not is_ip_in_allowlist(client_ip, cfg.ADMIN_ALLOWED_IPS):
+                        mark_token_failure = True
+                        post_rollback_audit = {
+                            "actor": {"uuid": None, "id": login_id, "role": "anonymous"},
+                            "action_type": AuditAction.ADMIN_IP_DENIED,
+                            "target_type": "admin_access",
+                            "target_id": request.url.path,
+                            "ip_address": client_ip,
+                            "details": {"path": request.url.path, "method": request.method},
+                        }
+                        raise AppException(
+                            ErrorCode.FORBIDDEN,
+                            "허용되지 않은 IP 주소에서는 관리자 기능에 접근할 수 없습니다.",
+                        )
+
+                    expected_admin_code = (cfg.ADMIN_REGISTRATION_CODE or "").strip()
+                    if not expected_admin_code or not admin_code or not constant_time_equals(
+                        admin_code, expected_admin_code
+                    ):
+                        mark_token_failure = True
+                        post_rollback_audit = {
+                            "actor": {"uuid": None, "id": login_id, "role": "anonymous"},
+                            "action_type": AuditAction.ADMIN_REGISTER_FAILED,
+                            "target_type": "invitations",
+                            "target_id": inv_code,
+                            "ip_address": client_ip,
+                            "details": {"reason": "invalid_admin_registration_code"},
+                        }
+                        raise AppException(
+                            ErrorCode.FORBIDDEN,
+                            "관리자 계정 가입에는 유효한 2차 관리자 등록 코드가 필요합니다.",
+                        )
+
+                await cur.execute(
+                    "SELECT uuid FROM users WHERE id = %s OR email = %s LIMIT 1",
+                    (login_id, email),
+                )
+                if await cur.fetchone():
+                    mark_token_failure = True
+                    raise AppException(ErrorCode.DUPLICATE_LOGIN_ID)
+
+                raw_target_year = inv.get("target_year")
+                if raw_target_year is not None:
+                    target_year = int(raw_target_year)
+                else:
+                    await cur.execute(
+                        """
+                        SELECT year_id, year
+                        FROM academic_years
+                        WHERE is_activated = TRUE OR status = 'ACTIVE'
+                        ORDER BY is_activated DESC, year DESC
+                        LIMIT 1
+                        """
+                    )
+                    active_yr = await cur.fetchone()
+                    if not active_yr:
+                        raise AppException(ErrorCode.INACTIVE_YEAR, "활성 학년도 정보가 없어 가입을 처리할 수 없습니다.")
+                    target_year = int(active_yr["year"])
+
+                yr_row: dict[str, Any] | None = None
+                if role_str == "student":
+                    await cur.execute(
+                        """
+                        SELECT year_id
+                        FROM academic_years
+                        WHERE year = %s OR is_activated = TRUE OR status = 'ACTIVE'
+                        ORDER BY (year = %s) DESC, is_activated DESC
+                        LIMIT 1
+                        """,
+                        (target_year, target_year),
+                    )
+                    yr_row = await cur.fetchone()
+                    if not yr_row:
+                        raise AppException(ErrorCode.INACTIVE_YEAR, "활성 학년도 정보가 없어 학적을 생성할 수 없습니다.")
+
+                consumed = await consume_one_time_key(redis, reg_token_key)
+                if not consumed:
+                    raise AppException(ErrorCode.UNAUTHORIZED, "유효하지 않거나 이미 사용된 가입 인증 토큰입니다.")
+
+                next_used = int(inv.get("used_count", 0)) + 1
+                max_uses = int(inv.get("max_uses", 1))
+                await cur.execute(
+                    """
+                    UPDATE invitations
+                    SET used_count = %s,
+                        is_used = %s
+                    WHERE invitation_id = %s
+                    """,
+                    (next_used, next_used >= max_uses, inv["invitation_id"]),
+                )
+
+                if role_str == "admin":
+                    await cur.execute(
+                        """
+                        INSERT INTO users (uuid, id, password, email, role, must_change_password)
+                        VALUES (%s, %s, %s, %s, %s, TRUE)
+                        """,
+                        (new_uuid, login_id, pw_hash, email, role_code),
+                    )
+                else:
+                    await cur.execute(
+                        """
+                        INSERT INTO users (uuid, id, password, email, role, must_change_password)
+                        VALUES (%s, %s, %s, %s, %s, FALSE)
+                        """,
+                        (new_uuid, login_id, pw_hash, email, role_code),
+                    )
+
+                await cur.execute(
+                    """
+                    INSERT INTO user_policy_consents (user_uuid, policy_type, policy_version, agreed)
+                    VALUES (%s, 'TERMS', %s, TRUE), (%s, 'PRIVACY', %s, TRUE)
+                    """,
+                    (new_uuid, terms_version, new_uuid, privacy_version),
+                )
+
+                if role_str == "student":
+                    if yr_row is None:
+                        raise AppException(ErrorCode.INACTIVE_YEAR, "활성 학년도 정보가 없어 학적을 생성할 수 없습니다.")
+                    student_uid = f"S{target_year}-{new_uuid[:8].upper()}"
+                    await cur.execute(
+                        """
+                        INSERT INTO students (uuid, student_uid, admission_year, name, email, enrollment_status, is_deleted)
+                        VALUES (%s, %s, %s, %s, %s, 'ENROLLED', FALSE)
+                        """,
+                        (new_uuid, student_uid, target_year, clean_name, email),
+                    )
+                    student_id = cur.lastrowid
+
+                    await cur.execute(
+                        """
+                        INSERT INTO student_academic_records (student_id, year_id, grade, class, number, record_status)
+                        VALUES (%s, %s, 0, 0, 0, 'ACTIVE')
+                        """,
+                        (student_id, yr_row["year_id"]),
+                    )
+                elif role_str == "teacher":
+                    await cur.execute(
+                        """
+                        INSERT INTO teachers (uuid, name, position, grade, class, email, is_deleted)
+                        VALUES (%s, %s, '일반교사', NULL, NULL, %s, FALSE)
+                        """,
+                        (new_uuid, clean_name, email),
+                    )
+            elif admin_code:
+                role_str = "admin"
+                role_code = role_to_code(role_str)
                 cfg = get_settings()
                 if cfg.ADMIN_ALLOWED_IPS and not is_ip_in_allowlist(client_ip, cfg.ADMIN_ALLOWED_IPS):
                     mark_token_failure = True
@@ -961,93 +1219,33 @@ async def register_with_invitation(
                         ErrorCode.FORBIDDEN,
                         "허용되지 않은 IP 주소에서는 관리자 기능에 접근할 수 없습니다.",
                     )
-
                 expected_admin_code = (cfg.ADMIN_REGISTRATION_CODE or "").strip()
-                provided_admin_code = (req.admin_registration_code or "").strip()
-                if not expected_admin_code or not provided_admin_code or not constant_time_equals(
-                    provided_admin_code, expected_admin_code
-                ):
+                if not expected_admin_code or not constant_time_equals(admin_code, expected_admin_code):
                     mark_token_failure = True
                     post_rollback_audit = {
                         "actor": {"uuid": None, "id": login_id, "role": "anonymous"},
                         "action_type": AuditAction.ADMIN_REGISTER_FAILED,
-                        "target_type": "invitations",
-                        "target_id": inv_code,
+                        "target_type": "admin_register",
+                        "target_id": login_id,
                         "ip_address": client_ip,
                         "details": {"reason": "invalid_admin_registration_code"},
                     }
                     raise AppException(
                         ErrorCode.FORBIDDEN,
-                        "관리자 계정 가입에는 유효한 2차 관리자 등록 코드가 필요합니다.",
+                        "관리자 계정 가입에는 유효한 관리자 등록 코드가 필요합니다.",
                     )
-
-            await cur.execute(
-                "SELECT uuid FROM users WHERE id = %s OR email = %s LIMIT 1",
-                (login_id, email),
-            )
-            if await cur.fetchone():
-                mark_token_failure = True
-                raise AppException(ErrorCode.DUPLICATE_LOGIN_ID)
-
-            raw_target_year = inv.get("target_year")
-            if raw_target_year is not None:
-                target_year = int(raw_target_year)
-            else:
                 await cur.execute(
-                    """
-                    SELECT year_id, year
-                    FROM academic_years
-                    WHERE is_activated = TRUE OR status = 'ACTIVE'
-                    ORDER BY is_activated DESC, year DESC
-                    LIMIT 1
-                    """
+                    "SELECT uuid FROM users WHERE id = %s OR LOWER(email) = %s LIMIT 1",
+                    (login_id, email),
                 )
-                active_yr = await cur.fetchone()
-                if not active_yr:
-                    raise AppException(ErrorCode.INACTIVE_YEAR, "활성 학년도 정보가 없어 가입을 처리할 수 없습니다.")
-                target_year = int(active_yr["year"])
+                if await cur.fetchone():
+                    mark_token_failure = True
+                    raise AppException(ErrorCode.DUPLICATE_LOGIN_ID)
 
-            yr_row: dict[str, Any] | None = None
-            if role_str == "student":
-                await cur.execute(
-                    """
-                    SELECT year_id
-                    FROM academic_years
-                    WHERE year = %s OR is_activated = TRUE OR status = 'ACTIVE'
-                    ORDER BY (year = %s) DESC, is_activated DESC
-                    LIMIT 1
-                    """,
-                    (target_year, target_year),
-                )
-                yr_row = await cur.fetchone()
-                if not yr_row:
-                    raise AppException(ErrorCode.INACTIVE_YEAR, "활성 학년도 정보가 없어 학적을 생성할 수 없습니다.")
+                consumed = await consume_one_time_key(redis, reg_token_key)
+                if not consumed:
+                    raise AppException(ErrorCode.UNAUTHORIZED, "유효하지 않거나 이미 사용된 가입 인증 토큰입니다.")
 
-            consumed = await consume_one_time_key(redis, reg_token_key)
-            if not consumed:
-                raise AppException(ErrorCode.UNAUTHORIZED, "유효하지 않거나 이미 사용된 가입 인증 토큰입니다.")
-
-            next_used = int(inv.get("used_count", 0)) + 1
-            max_uses = int(inv.get("max_uses", 1))
-            await cur.execute(
-                """
-                UPDATE invitations
-                SET used_count = %s,
-                    is_used = %s
-                WHERE invitation_id = %s
-                """,
-                (next_used, next_used >= max_uses, inv["invitation_id"]),
-            )
-
-            if role_str == "admin":
-                await cur.execute(
-                    """
-                    INSERT INTO users (uuid, id, password, email, role, must_change_password)
-                    VALUES (%s, %s, %s, %s, %s, TRUE)
-                    """,
-                    (new_uuid, login_id, pw_hash, email, role_code),
-                )
-            else:
                 await cur.execute(
                     """
                     INSERT INTO users (uuid, id, password, email, role, must_change_password)
@@ -1055,51 +1253,166 @@ async def register_with_invitation(
                     """,
                     (new_uuid, login_id, pw_hash, email, role_code),
                 )
-
-            await cur.execute(
-                """
-                INSERT INTO user_policy_consents (user_uuid, policy_type, policy_version, agreed)
-                VALUES (%s, 'TERMS', %s, TRUE), (%s, 'PRIVACY', %s, TRUE)
-                """,
-                (new_uuid, terms_version, new_uuid, privacy_version),
-            )
-
-            if role_str == "student":
-                if yr_row is None:
-                    raise AppException(ErrorCode.INACTIVE_YEAR, "활성 학년도 정보가 없어 학적을 생성할 수 없습니다.")
-                student_uid = f"S{target_year}-{new_uuid[:8].upper()}"
                 await cur.execute(
                     """
-                    INSERT INTO students (uuid, student_uid, admission_year, name, email, enrollment_status, is_deleted)
-                    VALUES (%s, %s, %s, %s, %s, 'ENROLLED', FALSE)
+                    INSERT INTO user_policy_consents (user_uuid, policy_type, policy_version, agreed)
+                    VALUES (%s, 'TERMS', %s, TRUE), (%s, 'PRIVACY', %s, TRUE)
                     """,
-                    (new_uuid, student_uid, target_year, req.name.strip(), email),
+                    (new_uuid, terms_version, new_uuid, privacy_version),
                 )
-                student_id = cur.lastrowid
+            else:
+                is_student = req.roster_role == "student" or (
+                    req.grade is not None and req.class_no is not None and req.number is not None
+                )
+                if is_student:
+                    if req.grade is None or req.class_no is None or req.number is None:
+                        mark_token_failure = True
+                        raise AppException(
+                            ErrorCode.VALIDATION_ERROR,
+                            "학생 명단 가입에는 학번(또는 학년·반·번호)이 필요합니다.",
+                        )
+                    await cur.execute(
+                        """
+                        SELECT s.student_id AS roster_pk, s.uuid, s.name,
+                               u.password AS user_password, u.is_deleted AS user_deleted
+                        FROM students s
+                        JOIN student_academic_records sar ON s.student_id = sar.student_id
+                        JOIN academic_years ay ON ay.year_id = sar.year_id
+                        LEFT JOIN users u ON u.uuid = s.uuid
+                        WHERE ay.status = 'ACTIVE'
+                          AND LOWER(s.email) = %s
+                          AND s.name = %s
+                          AND sar.grade = %s AND sar.class = %s AND sar.number = %s
+                          AND COALESCE(s.is_deleted, 0) = 0
+                        LIMIT 1
+                        FOR UPDATE
+                        """,
+                        (email, clean_name, req.grade, req.class_no, req.number),
+                    )
+                    roster_row = await cur.fetchone()
+                    if not roster_row:
+                        mark_token_failure = True
+                        raise AppException(
+                            ErrorCode.NOT_FOUND,
+                            "사전 등록된 학생 명단과 일치하는 정보를 찾을 수 없습니다.",
+                        )
+                    role_str = "student"
+                    role_code = 0
+                else:
+                    await cur.execute(
+                        """
+                        SELECT t.teachers_id AS roster_pk, t.uuid, t.name,
+                               u.password AS user_password, u.is_deleted AS user_deleted
+                        FROM teachers t
+                        LEFT JOIN users u ON u.uuid = t.uuid
+                        WHERE LOWER(t.email) = %s
+                          AND t.name = %s
+                          AND COALESCE(t.is_deleted, 0) = 0
+                        LIMIT 1
+                        FOR UPDATE
+                        """,
+                        (email, clean_name),
+                    )
+                    roster_row = await cur.fetchone()
+                    if not roster_row:
+                        mark_token_failure = True
+                        raise AppException(
+                            ErrorCode.NOT_FOUND,
+                            "사전 등록된 교사 명단과 일치하는 정보를 찾을 수 없습니다.",
+                        )
+                    role_str = "teacher"
+                    role_code = 1
 
-                await cur.execute(
-                    """
-                    INSERT INTO student_academic_records (student_id, year_id, grade, class, number, record_status)
-                    VALUES (%s, %s, 0, 0, 0, 'ACTIVE')
-                    """,
-                    (student_id, yr_row["year_id"]),
-                )
-            elif role_str == "teacher":
-                await cur.execute(
-                    """
-                    INSERT INTO teachers (uuid, name, position, grade, class, email, is_deleted)
-                    VALUES (%s, %s, '일반교사', NULL, NULL, %s, FALSE)
-                    """,
-                    (new_uuid, req.name.strip(), email),
-                )
+                existing_uuid = roster_row["uuid"]
+                roster_pk = roster_row["roster_pk"]
+                if existing_uuid is None:
+                    await cur.execute(
+                        "SELECT uuid FROM users WHERE id = %s OR LOWER(email) = %s LIMIT 1",
+                        (login_id, email),
+                    )
+                    if await cur.fetchone():
+                        mark_token_failure = True
+                        raise AppException(ErrorCode.DUPLICATE_LOGIN_ID)
+
+                    consumed = await consume_one_time_key(redis, reg_token_key)
+                    if not consumed:
+                        raise AppException(ErrorCode.UNAUTHORIZED, "유효하지 않거나 이미 사용된 가입 인증 토큰입니다.")
+
+                    await cur.execute(
+                        """
+                        INSERT INTO users (uuid, id, password, email, role, must_change_password)
+                        VALUES (%s, %s, %s, %s, %s, FALSE)
+                        """,
+                        (new_uuid, login_id, pw_hash, email, role_code),
+                    )
+                    if is_student:
+                        await cur.execute(
+                            "UPDATE students SET uuid = %s WHERE student_id = %s AND uuid IS NULL",
+                            (new_uuid, roster_pk),
+                        )
+                    else:
+                        await cur.execute(
+                            "UPDATE teachers SET uuid = %s WHERE teachers_id = %s AND uuid IS NULL",
+                            (new_uuid, roster_pk),
+                        )
+                    if getattr(cur, "rowcount", 0) != 1:
+                        raise AppException(ErrorCode.CONFLICT, "이미 가입이 완료된 계정입니다.")
+
+                    await cur.execute(
+                        """
+                        INSERT INTO user_policy_consents (user_uuid, policy_type, policy_version, agreed)
+                        VALUES (%s, 'TERMS', %s, TRUE), (%s, 'PRIVACY', %s, TRUE)
+                        """,
+                        (new_uuid, terms_version, new_uuid, privacy_version),
+                    )
+                    registered_uuid = new_uuid
+                elif (
+                    not bool(roster_row.get("user_deleted"))
+                    and roster_row.get("user_password") == INVITE_ONLY_MARKER
+                ):
+                    await cur.execute(
+                        "SELECT uuid FROM users WHERE id = %s AND uuid <> %s LIMIT 1",
+                        (login_id, existing_uuid),
+                    )
+                    if await cur.fetchone():
+                        mark_token_failure = True
+                        raise AppException(ErrorCode.DUPLICATE_LOGIN_ID)
+
+                    consumed = await consume_one_time_key(redis, reg_token_key)
+                    if not consumed:
+                        raise AppException(ErrorCode.UNAUTHORIZED, "유효하지 않거나 이미 사용된 가입 인증 토큰입니다.")
+
+                    await cur.execute(
+                        """
+                        UPDATE users
+                        SET id = %s, password = %s, must_change_password = FALSE, password_changed_at = NOW()
+                        WHERE uuid = %s AND password = %s AND is_deleted = FALSE
+                        """,
+                        (login_id, pw_hash, existing_uuid, INVITE_ONLY_MARKER),
+                    )
+                    if getattr(cur, "rowcount", 0) != 1:
+                        raise AppException(ErrorCode.CONFLICT, "이미 가입이 완료된 계정입니다.")
+
+                    await cur.execute(
+                        """
+                        INSERT INTO user_policy_consents (user_uuid, policy_type, policy_version, agreed)
+                        VALUES (%s, 'TERMS', %s, TRUE), (%s, 'PRIVACY', %s, TRUE)
+                        ON DUPLICATE KEY UPDATE agreed = TRUE, agreed_at = CURRENT_TIMESTAMP
+                        """,
+                        (existing_uuid, terms_version, existing_uuid, privacy_version),
+                    )
+                    registered_uuid = str(existing_uuid)
+                else:
+                    mark_token_failure = True
+                    raise AppException(ErrorCode.CONFLICT, "이미 가입이 완료된 계정입니다.")
 
         await record_audit_log(
             conn,
-            actor={"uuid": new_uuid, "id": login_id, "name": req.name.strip(), "role": role_str},
+            actor={"uuid": registered_uuid, "id": login_id, "name": clean_name, "role": role_str},
             action_type=AuditAction.REGISTER,
             target_type="users",
-            target_id=new_uuid,
-            target_name=req.name.strip(),
+            target_id=registered_uuid,
+            target_name=clean_name,
             ip_address=client_ip,
         )
         await conn.commit()
@@ -1124,7 +1437,7 @@ async def register_with_invitation(
         await restore_autocommit_or_close(conn)
 
     return SrFormat.ok(
-        data={"uuid": new_uuid, "id": login_id, "email": email},
+        data={"uuid": registered_uuid, "id": login_id, "email": email},
         message="회원가입이 완료되었습니다. 로그인해주세요.",
         status_code=201,
     ).model_dump()

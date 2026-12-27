@@ -5,9 +5,35 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Literal
 
-from pydantic import AliasChoices, BaseModel, Field, field_validator
+from pydantic import AliasChoices, BaseModel, Field, field_validator, model_validator
 
 from schemas.common import KST, StrictBaseModel
+
+
+def _normalize_roster_fields(
+    *,
+    student_number: str | None,
+    grade: int | None,
+    class_no: int | None,
+    number: int | None,
+) -> tuple[int | None, int | None, int | None]:
+    if student_number is not None:
+        parsed_grade = int(student_number[0])
+        parsed_class = int(student_number[1])
+        parsed_number = int(student_number[2:])
+        if parsed_class < 1 or parsed_number < 1:
+            raise ValueError("학번(GCCN)의 반과 번호는 1 이상이어야 합니다.")
+        if grade is not None and grade != parsed_grade:
+            raise ValueError("학번과 학년 정보가 일치하지 않습니다.")
+        if class_no is not None and class_no != parsed_class:
+            raise ValueError("학번과 반 정보가 일치하지 않습니다.")
+        if number is not None and number != parsed_number:
+            raise ValueError("학번과 번호 정보가 일치하지 않습니다.")
+        return parsed_grade, parsed_class, parsed_number
+    parts = (grade, class_no, number)
+    if any(p is not None for p in parts) and not all(p is not None for p in parts):
+        raise ValueError("학년, 반, 번호는 모두 함께 입력하거나 모두 생략해야 합니다.")
+    return grade, class_no, number
 
 
 class LoginRequest(StrictBaseModel):
@@ -42,6 +68,27 @@ class SendOtpRequest(StrictBaseModel):
         max_length=64,
         description="회원가입(purpose=register) OTP 발송 시 선택적 초대 코드 사전 검증",
     )
+    admin_registration_code: str | None = Field(
+        default=None, max_length=128, description="관리자 코드 단독 가입 시 사전 검증 코드"
+    )
+    name: str | None = Field(default=None, min_length=1, max_length=20, description="명단 가입 시 성명")
+    student_number: str | None = Field(
+        default=None, pattern=r"^[1-3][0-9]{3}$", description="학생 명단 가입 시 4자리 학번(GCCN)"
+    )
+    grade: int | None = Field(default=None, ge=1, le=3)
+    class_no: int | None = Field(default=None, ge=1, le=99)
+    number: int | None = Field(default=None, ge=1, le=99)
+    roster_role: Literal["student", "teacher"] | None = None
+
+    @model_validator(mode="after")
+    def validate_roster_fields(self) -> SendOtpRequest:
+        self.grade, self.class_no, self.number = _normalize_roster_fields(
+            student_number=self.student_number,
+            grade=self.grade,
+            class_no=self.class_no,
+            number=self.number,
+        )
+        return self
 
 
 class VerifyOtpRequest(StrictBaseModel):
@@ -63,9 +110,9 @@ class ForgotPasswordRequest(StrictBaseModel):
 
 
 class RegisterRequest(StrictBaseModel):
-    """[AUTH-08] 초대 코드 기반 회원가입 요청 (단일 DB 트랜잭션)."""
+    """[AUTH-08] 초대 코드/관리자 코드/사전 등록 명단 기반 회원가입 요청 (단일 DB 트랜잭션)."""
 
-    invitation_code: str = Field(..., min_length=3, max_length=40, description="초대 코드")
+    invitation_code: str | None = Field(default=None, min_length=3, max_length=40, description="초대 코드")
     id: str = Field(..., min_length=3, max_length=50, pattern=r"^[A-Za-z0-9_.-]+$", description="로그인 아이디")
     password: str = Field(..., min_length=8, max_length=72, description="비밀번호")
     name: str = Field(..., min_length=1, max_length=20, description="실명")
@@ -76,8 +123,25 @@ class RegisterRequest(StrictBaseModel):
     privacy_agreed: Literal[True] = Field(..., description="개인정보 수집·이용 필수 동의")
     privacy_version: str = Field(..., min_length=1, max_length=20, description="동의한 개인정보처리방침 버전 또는 시행일")
     admin_registration_code: str | None = Field(
-        default=None, max_length=128, description="관리자(role=2) 초대코드 가입 시 필수 2차 인증 코드"
+        default=None, max_length=128, description="관리자(role=2) 가입 시 관리자 등록 코드"
     )
+    student_number: str | None = Field(
+        default=None, pattern=r"^[1-3][0-9]{3}$", description="학생 명단 가입 시 4자리 학번(GCCN)"
+    )
+    grade: int | None = Field(default=None, ge=1, le=3)
+    class_no: int | None = Field(default=None, ge=1, le=99)
+    number: int | None = Field(default=None, ge=1, le=99)
+    roster_role: Literal["student", "teacher"] | None = None
+
+    @model_validator(mode="after")
+    def validate_roster_fields(self) -> RegisterRequest:
+        self.grade, self.class_no, self.number = _normalize_roster_fields(
+            student_number=self.student_number,
+            grade=self.grade,
+            class_no=self.class_no,
+            number=self.number,
+        )
+        return self
 
 
 class ForceChangePasswordRequest(StrictBaseModel):
