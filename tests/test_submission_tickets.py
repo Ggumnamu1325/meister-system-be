@@ -26,7 +26,7 @@ async def test_ticket_reuses_atomic_consumer_and_bound_path(monkeypatch, redis_w
     from core.security import consume_download_ticket
 
     conn = db()
-    actor = SimpleNamespace(uuid="u", role="student")
+    actor = SimpleNamespace(uuid="u", id="student-id", role="student", jti="jti-123", iat=1234.0)
     audit = AsyncMock()
     monkeypatch.setattr(service, "record_audit_log", audit)
     monkeypatch.setattr(service, "validate_file_path_under_root", lambda p: tmp_path / p)
@@ -34,7 +34,11 @@ async def test_ticket_reuses_atomic_consumer_and_bound_path(monkeypatch, redis_w
     result = await service.issue_submission_ticket(conn, redis_wrapper, actor, 5, None)
     assert result.expires_in == 60 and "/api/v2/uploads/submissions/test%20file.pdf" in result.download_url
     assert audit.await_args.kwargs["target_id"] == 5
-    assert (await consume_download_ticket(redis_wrapper, result.ticket, "submissions/test file.pdf"))["uuid"] == "u"
+    ticket = await consume_download_ticket(redis_wrapper, result.ticket, "submissions/test file.pdf")
+    assert ticket["uuid"] == "u"
+    assert ticket["actor_id"] == "student-id"
+    assert ticket["jti"] == "jti-123"
+    assert ticket["iat"] == 1234.0
     with pytest.raises(AppException):
         await consume_download_ticket(redis_wrapper, result.ticket, "submissions/test file.pdf")
 

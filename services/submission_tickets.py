@@ -36,6 +36,9 @@ async def issue_submission_ticket(conn, redis, actor, submission_id, request):
     finally:
         await restore_autocommit_or_close(conn)
     # Issue after the audit commits; no bearer ticket is returned when the audit fails.
-    ticket = await create_download_ticket(redis, actor.uuid, actor.role, path, ttl_seconds=60)
+    ticket = await create_download_ticket(
+        redis, actor.uuid, actor.role, path, ttl_seconds=60,
+        actor_id=actor.id, jti=actor.jti, iat=actor.iat,
+    )
     return UploadTicketResponse(ticket=ticket, download_url=f"/api/v2/uploads/{quote(path, safe='/')}?ticket={ticket}",
                                 expires_in=60)
