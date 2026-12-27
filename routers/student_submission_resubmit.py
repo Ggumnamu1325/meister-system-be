@@ -110,9 +110,10 @@ async def _resubmit_transaction(body, request, submission_id, actor, conn, saved
                 WHERE s.submission_id=%s AND COALESCE(s.is_deleted,FALSE)=FALSE
                 AND COALESCE(st.is_deleted,FALSE)=FALSE AND u.is_deleted=FALSE AND u.role=0
                 AND st.enrollment_status IN ('ENROLLED','RETAINED')
-                AND r.record_status IN ('ACTIVE','RETAINED','TRANSFERRED_IN')
+                AND (r.record_status IN ('ACTIVE','RETAINED','TRANSFERRED_IN')
+                     OR (r.record_status='PROMOTED' AND %s='GRACE_PERIOD'))
                 AND (st.retention_until IS NULL OR st.retention_until >= %s) FOR UPDATE""",
-                (reference["year_id"], submission_id, datetime.now(KST).date()),
+                (reference["year_id"], submission_id, year["status"], datetime.now(KST).date()),
             )
             row = await cur.fetchone()
             if not row:

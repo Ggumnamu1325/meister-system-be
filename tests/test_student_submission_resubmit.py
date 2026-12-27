@@ -201,3 +201,28 @@ async def test_multipart_upload_is_closed_after_endpoint(monkeypatch):
                                      files={"file": ("evidence.pdf", b"%PDF-1.4", "application/pdf")})
     assert response.status_code == 200
     assert captured["file"].file.closed
+
+
+@pytest.mark.parametrize("year_status", ["ACTIVE", "GRACE_PERIOD"])
+async def test_promoted_record_is_allowed_only_in_grace_period(year_status):
+    conn, cur = database()
+    cur.fetchone.side_effect = [
+        {"year_id": 1}, {"status": year_status, "year": 2026},
+        {"student_id": 12, "status_code": 5, "approval_stage": "REJECTED",
+         "data_source": "STUDENT_SUBMISSION", "version": 1, "granted_score": 0,
+         "activity_date": date(2026, 4, 1), "grade": 2} if year_status == "GRACE_PERIOD" else None,
+    ]
+    async def enforce_promoted_predicate(sql, params):
+        if "r.record_status" in sql:
+            assert "r.record_status='PROMOTED' AND %s='GRACE_PERIOD'" in sql
+            assert params[2] == year_status
+    cur.execute.side_effect = enforce_promoted_predicate
+    if year_status == "GRACE_PERIOD":
+        result = await run(conn)
+        assert result.data.version == 2
+        conn.commit.assert_awaited_once()
+    else:
+        with pytest.raises(AppException) as error:
+            await run(conn)
+        assert error.value.error_code == ErrorCode.SUBMISSION_NOT_FOUND
+        conn.rollback.assert_awaited_once()
