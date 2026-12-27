@@ -18,9 +18,10 @@ from core.security_utils import (
 )
 from schemas.accounts import AccountRow, StudentRow
 from services.operations import operation, school_year
-from services.promotion_roster import HEADERS
+from services.promotion_roster import HEADERS, IGNORED_PORTFOLIO_HEADERS
 
 COLUMNS = {**HEADERS, "아이디": "id", "이름": "name", "이메일": "email", "입학년도": "admission_year"}
+IGNORED_PORTFOLIO_PII_HEADERS = IGNORED_PORTFOLIO_HEADERS - {"이름"}
 MAX_BYTES = 2 * 1024 * 1024
 # Invalid bcrypt encoding. Only verified password recovery can set a usable password.
 INVITE_ONLY_MARKER = "!UNSET_INVITE_ONLY!"
@@ -34,15 +35,26 @@ def parse_accounts(data, student):
     model = StudentRow if student else AccountRow
     required = {key for key, field in model.model_fields.items() if field.is_required()}
     try:
-        validate_xlsx_workbook_limits(data, max_sheets=1, max_cols=9, max_rows=501)
+        validate_xlsx_workbook_limits(data, max_sheets=1, max_cols=18, max_rows=501)
         deadline = monotonic() + DEFAULT_XLSX_PARSE_TIMEOUT_SECONDS
         book = load_workbook(BytesIO(data), read_only=True, data_only=False, keep_links=False)
         try:
             sheet = book.worksheets[0]
             sheet.reset_dimensions()
             rows = sheet.iter_rows()
-            keys = [COLUMNS.get(c.value, c.value) for c in next(rows)]
-            if len(keys) != len(set(keys)) or not required <= set(keys) <= model.model_fields.keys():
+            raw_headers = [c.value.strip() if isinstance(c.value, str) else c.value for c in next(rows)]
+            keys = [COLUMNS.get(h, h) for h in raw_headers]
+            if student and {"student_uid", "grade", "class_no", "number"} <= set(keys) and not {"id", "email"} <= set(keys):
+                raise AppException(
+                    ErrorCode.VALIDATION_ERROR,
+                    "포트폴리오 명렬 양식에는 아이디·이메일 열이 없어 진급/명렬 배정 메뉴에서 업로드해 주세요.",
+                )
+            active_keys = [k for k in keys if k not in IGNORED_PORTFOLIO_PII_HEADERS]
+            if (
+                len(raw_headers) != len(set(raw_headers))
+                or len(active_keys) != len(set(active_keys))
+                or not required <= set(active_keys) <= model.model_fields.keys()
+            ):
                 raise AppException(ErrorCode.INVALID_FILE_TYPE, "명단의 열 이름을 확인하세요.")
             result = []
             seen = set()
@@ -57,6 +69,8 @@ def parse_accounts(data, student):
                     raise AppException(ErrorCode.INVALID_FILE_TYPE)
                 values = {}
                 for k, c in zip(keys, cells, strict=False):
+                    if k in IGNORED_PORTFOLIO_PII_HEADERS:
+                        continue
                     value = c.value.strip() if isinstance(c.value, str) else c.value
                     if isinstance(value, float) and value.is_integer():
                         value = int(value)

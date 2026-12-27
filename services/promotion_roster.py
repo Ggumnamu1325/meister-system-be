@@ -12,14 +12,36 @@ from core.security_utils import (
 )
 from schemas.promotions import RosterRow
 
-HEADERS = {"학생고유번호": "student_uid", "학년": "grade", "반": "class_no", "번호": "number", "학과": "department"}
+HEADERS = {
+    "학생고유번호": "student_uid",
+    "학생개인번호": "student_uid",
+    "학년": "grade",
+    "반": "class_no",
+    "번호": "number",
+    "학과": "department",
+}
+ALLOWED_ROSTER_KEYS = frozenset({"student_uid", "grade", "class_no", "number", "department"})
+IGNORED_PORTFOLIO_HEADERS = frozenset(
+    {
+        "이름",
+        "성별",
+        "생년월일",
+        "학생휴대폰",
+        "보호자이름(1)",
+        "보호자연락처(1)",
+        "보호자관계(1)",
+        "보호자이름(2)",
+        "보호자연락처(2)",
+        "보호자관계(2)",
+    }
+)
 
 
 def parse_roster(data: bytes) -> dict[str, RosterRow]:
     if not data.startswith(b"PK\x03\x04"):
         raise AppException(ErrorCode.INVALID_FILE_TYPE)
     try:
-        validate_xlsx_workbook_limits(data, max_sheets=1, max_cols=5, max_rows=5001)
+        validate_xlsx_workbook_limits(data, max_sheets=1, max_cols=15, max_rows=5001)
         deadline = monotonic() + DEFAULT_XLSX_PARSE_TIMEOUT_SECONDS
 
         def check_timeout():
@@ -32,9 +54,15 @@ def parse_roster(data: bytes) -> dict[str, RosterRow]:
             sheet = book.worksheets[0]
             sheet.reset_dimensions()
             rows = sheet.iter_rows()
-            headers = [HEADERS.get(c.value, c.value) for c in next(rows)]
+            raw_headers = [c.value.strip() if isinstance(c.value, str) else c.value for c in next(rows)]
+            headers = [HEADERS.get(h, h) for h in raw_headers]
             required = {"student_uid", "grade", "class_no", "number"}
-            if len(headers) != len(set(headers)) or not required <= set(headers) <= required | {"department"}:
+            active_headers = [h for h in headers if h not in IGNORED_PORTFOLIO_HEADERS]
+            if (
+                len(raw_headers) != len(set(raw_headers))
+                or len(active_headers) != len(set(active_headers))
+                or not required <= set(active_headers) <= ALLOWED_ROSTER_KEYS
+            ):
                 raise AppException(ErrorCode.VALIDATION_ERROR, "학생고유번호, 학년, 반, 번호 열을 확인하세요.")
             roster = {}
             seats = set()
@@ -46,9 +74,11 @@ def parse_roster(data: bytes) -> dict[str, RosterRow]:
                     c.data_type in {"f", "e"} or contains_excel_formula(c.value) for c in cells
                 ):
                     raise AppException(ErrorCode.VALIDATION_ERROR, f"{index}행에 허용되지 않는 셀이 있습니다.")
+                # Privacy minimization: ignore portfolio PII columns (never store, validate, or log them).
                 values = {
                     k: c.value.strip() if isinstance(c.value, str) else c.value
                     for k, c in zip(headers, cells, strict=False)
+                    if k in ALLOWED_ROSTER_KEYS
                 }
                 for field in ("student_uid", "grade", "class_no", "number"):
                     value = values.get(field)
