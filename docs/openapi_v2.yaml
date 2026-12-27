@@ -4109,6 +4109,7 @@ components:
           anyOf:
           - type: number
             multipleOf: 0.5
+            maximum: 999.5
             exclusiveMinimum: true
             minimum: 0.0
           - type: string
