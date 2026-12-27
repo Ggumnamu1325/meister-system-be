@@ -137,3 +137,16 @@ async def test_revoked_teacher_assignment_is_rejected_before_submission_lock():
     assert error.value.error_code == ErrorCode.FORBIDDEN_EVALUATOR
     assert not any("FROM submissions s JOIN students" in call.args[0] for call in cur.execute.await_args_list)
     conn.rollback.assert_awaited_once()
+
+
+@pytest.mark.security
+async def test_locked_submission_query_checks_student_account_and_retention(monkeypatch):
+    conn, cur = db()
+    monkeypatch.setattr(service, "record_audit_log", AsyncMock())
+    actor = SimpleNamespace(uuid="u", role="teacher", teachers_id=7)
+    await service.reject_submission(conn, actor, 5, SubmissionRejection(status_code=4, comment='검토', version=1), None)
+    sql, params = next(call.args for call in cur.execute.await_args_list
+                       if "FROM submissions s JOIN students" in call.args[0])
+    assert "JOIN users u ON u.uuid=st.uuid" in sql
+    assert "u.is_deleted=FALSE" in sql and "st.retention_until >= %s" in sql
+    assert "FOR UPDATE" in sql and sql.count("%s") == len(params)
