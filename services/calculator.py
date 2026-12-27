@@ -490,9 +490,26 @@ def calculate_area_grade(
     if max_d <= _ZERO:
         return "미달성"
 
+    t = thresholds or {}
+    if t.get("s_min_score") is not None and t.get("a_min_score") is not None and t.get("b_min_score") is not None:
+        try:
+            s_min = Decimal(str(t["s_min_score"]))
+            a_min = Decimal(str(t["a_min_score"]))
+            b_min = Decimal(str(t["b_min_score"]))
+            if not all(x.is_finite() for x in (s_min, a_min, b_min)) or not (_ZERO <= b_min < a_min < s_min):
+                raise ValueError
+        except (InvalidOperation, ValueError, TypeError) as exc:
+            raise AppException(ErrorCode.CONFLICT, "영역별 원점수 등급 급간 설정이 올바르지 않습니다.") from exc
+        if score_d >= s_min:
+            return "S"
+        if score_d >= a_min:
+            return "A"
+        if score_d >= b_min:
+            return "B"
+        return "미달성"
+
     pct = (score_d / max_d) * _HUNDRED
 
-    t = thresholds or {}
     if strict_thresholds and any(t.get(k) is None for k in ("s_threshold_pct", "a_threshold_pct", "b_threshold_pct")):
         raise AppException(ErrorCode.CONFLICT, "영역별 등급 급간 설정이 누락되었습니다.")
 
