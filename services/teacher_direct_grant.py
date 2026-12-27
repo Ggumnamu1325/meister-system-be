@@ -61,8 +61,9 @@ async def grant_direct(
                 WHERE s.student_id=%s AND r.year_id=%s AND COALESCE(s.is_deleted,FALSE)=FALSE
                   AND u.is_deleted=FALSE AND u.role=0
                   AND s.enrollment_status IN ('ENROLLED','RETAINED')
+                  AND (s.retention_until IS NULL OR s.retention_until >= %s)
                   AND r.record_status IN ('ACTIVE','RETAINED','TRANSFERRED_IN') FOR SHARE""",
-                (body.student_id, year_id),
+                (body.student_id, year_id, today),
             )
             record = await cur.fetchone()
             if record is None:

@@ -64,6 +64,8 @@ async def test_deleted_or_non_enrolled_student_is_rejected():
     assert error.value.error_code == ErrorCode.USER_NOT_FOUND
     query = cur.execute.await_args_list[2].args[0]
     assert "enrollment_status IN" in query and "record_status IN" in query
+    assert "s.retention_until >= %s" in query
+    assert cur.execute.await_args_list[2].args[1][2] == service_date()
     conn.rollback.assert_awaited_once()
     conn.commit.assert_not_awaited()
 
@@ -89,3 +91,10 @@ async def test_success_records_activity_semester(monkeypatch):
     assert "activity_semester" in insert.args[0]
     assert insert.args[1][4] == 2
     conn.commit.assert_awaited_once()
+
+
+def service_date():
+    from datetime import datetime
+
+    from schemas.common import KST
+    return datetime.now(KST).date()
