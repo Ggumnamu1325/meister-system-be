@@ -71,3 +71,18 @@ async def test_unowned_submission_is_denied_by_core(monkeypatch, redis_wrapper):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
         response = await c.post("/api/v2/submissions/5/download-ticket")
     assert response.status_code == 403
+
+
+@pytest.mark.security
+async def test_ticket_query_checks_account_and_retention_under_lock(monkeypatch, tmp_path):
+    conn = db()
+    monkeypatch.setattr(service, "record_audit_log", AsyncMock())
+    monkeypatch.setattr(service, "validate_file_path_under_root", lambda p: tmp_path / p)
+    monkeypatch.setattr(service, "get_client_ip", lambda r: None)
+    monkeypatch.setattr(service, "create_download_ticket", AsyncMock(return_value="ticket"))
+    actor = SimpleNamespace(uuid="u", id="student-id", role="student", jti="jti", iat=1.0)
+    await service.issue_submission_ticket(conn, MagicMock(), actor, 5, None)
+    sql, params = conn.cursor.return_value.__aenter__.return_value.execute.await_args.args
+    assert "JOIN users u ON u.uuid=st.uuid" in sql
+    assert "u.is_deleted=FALSE" in sql and "st.retention_until >= %s" in sql
+    assert "FOR SHARE" in sql and sql.count("%s") == len(params)
