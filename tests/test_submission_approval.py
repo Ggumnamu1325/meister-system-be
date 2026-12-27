@@ -25,6 +25,11 @@ async def test_approval_rolls_back_if_annual_aggregation_fails(monkeypatch):
     with pytest.raises(RuntimeError, match="aggregation failed"):
         await service.approve_submission(conn, SimpleNamespace(uuid="teacher", teachers_id=7), 8,
                                          SubmissionApproval(score=25, version=1), None)
+    sql, params = next(call.args for call in cur.execute.await_args_list
+                       if "FROM submissions s JOIN students" in call.args[0])
+    assert "JOIN users u ON u.uuid=st.uuid" in sql and "u.is_deleted=FALSE" in sql
+    assert "st.retention_until >= %s" in sql and "FOR UPDATE" in sql
+    assert sql.count("%s") == len(params)
     assert any("UPDATE submissions SET" in call.args[0] for call in cur.execute.await_args_list)
     conn.rollback.assert_awaited_once()
     conn.commit.assert_not_awaited()
