@@ -33,3 +33,9 @@ class YearView(NewYear):
 class ChangedYear(NewYear):
     is_activated: bool
     updated_at: str
+
+
+class DeletedYear(StrictBaseModel):
+    year: Year
+    deleted: bool = True
+    deleted_at: str

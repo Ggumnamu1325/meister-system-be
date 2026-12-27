@@ -13685,6 +13685,1043 @@ components:
       - failed_student_ids
       - failures
       title: BatchGrantView
+    LiveAttendanceConfirm:
+      properties:
+        preview_token:
+          type: string
+          maxLength: 128
+          minLength: 16
+          title: Preview Token
+        item_id:
+          title: Item Id
+          nullable: true
+          type: integer
+          maximum: 2147483647.0
+          exclusiveMinimum: true
+          minimum: 0.0
+        score_mode:
+          type: string
+          enum:
+          - NONE
+          - PERFECT_OR_DEDUCT
+          title: Score Mode
+          default: NONE
+        perfect_score:
+          title: Perfect Score
+          nullable: true
+          anyOf:
+          - type: number
+            maximum: 999.99
+            minimum: 0.0
+          - type: string
+        unexcused_absence_penalty:
+          anyOf:
+          - type: number
+            maximum: 999.99
+            minimum: 0.0
+          - type: string
+          title: Unexcused Absence Penalty
+          default: '0'
+        unexcused_late_penalty:
+          anyOf:
+          - type: number
+            maximum: 999.99
+            minimum: 0.0
+          - type: string
+          title: Unexcused Late Penalty
+          default: '0'
+      additionalProperties: false
+      type: object
+      required:
+      - preview_token
+      title: AttendanceConfirm
+    LiveAttendanceConfirmResult:
+      properties:
+        year:
+          type: integer
+          title: Year
+        semester:
+          type: integer
+          enum:
+          - 1
+          - 2
+          title: Semester
+        saved_count:
+          type: integer
+          title: Saved Count
+        granted_count:
+          type: integer
+          title: Granted Count
+          default: 0
+        grant_failed_count:
+          type: integer
+          title: Grant Failed Count
+          default: 0
+        grant_errors:
+          items:
+            $ref: '#/components/schemas/LiveAttendanceGrantError'
+          type: array
+          title: Grant Errors
+      additionalProperties: false
+      type: object
+      required:
+      - year
+      - semester
+      - saved_count
+      title: AttendanceConfirmResult
+    LiveAttendanceGrantError:
+      properties:
+        student_id:
+          type: integer
+          title: Student Id
+        reason:
+          type: string
+          title: Reason
+      additionalProperties: false
+      type: object
+      required:
+      - student_id
+      - reason
+      title: AttendanceGrantError
+    LiveAttendancePreview:
+      properties:
+        preview_token:
+          type: string
+          title: Preview Token
+        year:
+          type: integer
+          title: Year
+        semester:
+          type: integer
+          enum:
+          - 1
+          - 2
+          title: Semester
+        grade:
+          type: integer
+          title: Grade
+        class_no:
+          type: integer
+          title: Class No
+        total_students:
+          type: integer
+          title: Total Students
+        matched_count:
+          type: integer
+          title: Matched Count
+        unmatched_count:
+          type: integer
+          title: Unmatched Count
+        items:
+          items:
+            $ref: '#/components/schemas/LiveAttendancePreviewItem'
+          type: array
+          title: Items
+        unmatched:
+          items:
+            $ref: '#/components/schemas/LiveAttendanceUnmatchedItem'
+          type: array
+          title: Unmatched
+      additionalProperties: false
+      type: object
+      required:
+      - preview_token
+      - year
+      - semester
+      - grade
+      - class_no
+      - total_students
+      - matched_count
+      - unmatched_count
+      - items
+      - unmatched
+      title: AttendancePreview
+    LiveAttendancePreviewItem:
+      properties:
+        row_number:
+          type: integer
+          title: Row Number
+        student_id:
+          type: integer
+          title: Student Id
+        student_uid:
+          type: string
+          title: Student Uid
+        grade:
+          type: integer
+          title: Grade
+        class_no:
+          type: integer
+          title: Class No
+        number:
+          type: integer
+          title: Number
+        name:
+          type: string
+          title: Name
+        school_days:
+          type: integer
+          title: School Days
+        absence_illness:
+          type: integer
+          title: Absence Illness
+        absence_unexcused:
+          type: integer
+          title: Absence Unexcused
+        absence_other:
+          type: integer
+          title: Absence Other
+        tardy_illness:
+          type: integer
+          title: Tardy Illness
+        tardy_unexcused:
+          type: integer
+          title: Tardy Unexcused
+        tardy_other:
+          type: integer
+          title: Tardy Other
+        early_leave_illness:
+          type: integer
+          title: Early Leave Illness
+        early_leave_unexcused:
+          type: integer
+          title: Early Leave Unexcused
+        early_leave_other:
+          type: integer
+          title: Early Leave Other
+        result_illness:
+          type: integer
+          title: Result Illness
+        result_unexcused:
+          type: integer
+          title: Result Unexcused
+        result_other:
+          type: integer
+          title: Result Other
+        remarks:
+          title: Remarks
+          nullable: true
+          type: string
+      additionalProperties: false
+      type: object
+      required:
+      - row_number
+      - student_id
+      - student_uid
+      - grade
+      - class_no
+      - number
+      - name
+      - school_days
+      - absence_illness
+      - absence_unexcused
+      - absence_other
+      - tardy_illness
+      - tardy_unexcused
+      - tardy_other
+      - early_leave_illness
+      - early_leave_unexcused
+      - early_leave_other
+      - result_illness
+      - result_unexcused
+      - result_other
+      title: AttendancePreviewItem
+    LiveAttendanceRecordView:
+      properties:
+        attendance_id:
+          type: integer
+          title: Attendance Id
+        student_id:
+          type: integer
+          title: Student Id
+        student_uid:
+          type: string
+          title: Student Uid
+        student_name:
+          type: string
+          title: Student Name
+        year:
+          type: integer
+          title: Year
+        semester:
+          type: integer
+          title: Semester
+        grade:
+          type: integer
+          title: Grade
+        class_no:
+          type: integer
+          title: Class No
+        number:
+          type: integer
+          title: Number
+        school_days:
+          type: integer
+          title: School Days
+        absence_illness:
+          type: integer
+          title: Absence Illness
+        absence_unexcused:
+          type: integer
+          title: Absence Unexcused
+        absence_other:
+          type: integer
+          title: Absence Other
+        tardy_illness:
+          type: integer
+          title: Tardy Illness
+        tardy_unexcused:
+          type: integer
+          title: Tardy Unexcused
+        tardy_other:
+          type: integer
+          title: Tardy Other
+        early_leave_illness:
+          type: integer
+          title: Early Leave Illness
+        early_leave_unexcused:
+          type: integer
+          title: Early Leave Unexcused
+        early_leave_other:
+          type: integer
+          title: Early Leave Other
+        result_illness:
+          type: integer
+          title: Result Illness
+        result_unexcused:
+          type: integer
+          title: Result Unexcused
+        result_other:
+          type: integer
+          title: Result Other
+        remarks:
+          title: Remarks
+          nullable: true
+          type: string
+        updated_at:
+          title: Updated At
+          nullable: true
+          type: string
+      additionalProperties: false
+      type: object
+      required:
+      - attendance_id
+      - student_id
+      - student_uid
+      - student_name
+      - year
+      - semester
+      - grade
+      - class_no
+      - number
+      - school_days
+      - absence_illness
+      - absence_unexcused
+      - absence_other
+      - tardy_illness
+      - tardy_unexcused
+      - tardy_other
+      - early_leave_illness
+      - early_leave_unexcused
+      - early_leave_other
+      - result_illness
+      - result_unexcused
+      - result_other
+      title: AttendanceRecordView
+    LiveAttendanceUnmatchedItem:
+      properties:
+        row_number:
+          type: integer
+          title: Row Number
+        grade:
+          type: integer
+          title: Grade
+        class_no:
+          type: integer
+          title: Class No
+        number:
+          type: integer
+          title: Number
+        name:
+          type: string
+          title: Name
+        reason:
+          type: string
+          title: Reason
+      additionalProperties: false
+      type: object
+      required:
+      - row_number
+      - grade
+      - class_no
+      - number
+      - name
+      - reason
+      title: AttendanceUnmatchedItem
+    LiveBodypreviewneisattendanceapiv2attendanceneispreviewpost:
+      properties:
+        file:
+          type: string
+          format: binary
+          contentMediaType: application/octet-stream
+          title: File
+        semester:
+          type: integer
+          maximum: 2.0
+          minimum: 1.0
+          title: Semester
+          default: 1
+        year:
+          title: Year
+          nullable: true
+          type: integer
+          maximum: 9999.0
+          minimum: 1000.0
+      type: object
+      required:
+      - file
+      title: Body_preview_neis_attendance_api_v2_attendance_neis_preview_post
+    LiveBodypreviewneisgradesapiv2submissionsneisgradepreviewpost:
+      properties:
+        file:
+          type: string
+          format: binary
+          contentMediaType: application/octet-stream
+          title: File
+        year:
+          title: Year
+          nullable: true
+          type: integer
+          maximum: 9999.0
+          minimum: 1000.0
+      type: object
+      required:
+      - file
+      title: Body_preview_neis_grades_api_v2_submissions_neis_grade_preview_post
+    LiveGradeImportConfirm:
+      properties:
+        preview_token:
+          type: string
+          maxLength: 128
+          minLength: 16
+          title: Preview Token
+        item_id:
+          type: integer
+          maximum: 2147483647.0
+          exclusiveMinimum: true
+          title: Item Id
+          minimum: 0.0
+        metric:
+          type: string
+          enum:
+          - RAW_AVG
+          - RAW_WEIGHTED_AVG
+          - SUBJECT_RAW
+          - ACHIEVEMENT
+          - RANK_GRADE
+          title: Metric
+        selected_subjects:
+          items:
+            type: string
+          type: array
+          minItems: 1
+          title: Selected Subjects
+        scale_to_max:
+          type: boolean
+          title: Scale To Max
+          default: false
+        achievement_scores:
+          title: Achievement Scores
+          nullable: true
+          additionalProperties:
+            anyOf:
+            - type: number
+            - type: string
+          propertyNames:
+            enum:
+            - A
+            - B
+            - C
+            - D
+            - E
+          type: object
+        achievement_aggregation:
+          type: string
+          enum:
+          - AVG
+          - SUM
+          title: Achievement Aggregation
+          default: AVG
+        rank_grade_scores:
+          title: Rank Grade Scores
+          nullable: true
+          additionalProperties:
+            anyOf:
+            - type: number
+            - type: string
+          type: object
+        rank_grade_aggregation:
+          type: string
+          enum:
+          - AVG
+          - SUM
+          title: Rank Grade Aggregation
+          default: AVG
+      additionalProperties: false
+      type: object
+      required:
+      - preview_token
+      - item_id
+      - metric
+      - selected_subjects
+      title: GradeImportConfirm
+    LiveGradeImportError:
+      properties:
+        student_id:
+          type: integer
+          title: Student Id
+        student_name:
+          title: Student Name
+          nullable: true
+          type: string
+        reason:
+          type: string
+          title: Reason
+      additionalProperties: false
+      type: object
+      required:
+      - student_id
+      - reason
+      title: GradeImportError
+    LiveGradeImportResult:
+      properties:
+        batch_id:
+          type: integer
+          title: Batch Id
+        year:
+          type: integer
+          title: Year
+        item_id:
+          type: integer
+          title: Item Id
+        metric:
+          type: string
+          title: Metric
+        total_rows:
+          type: integer
+          title: Total Rows
+        success_count:
+          type: integer
+          title: Success Count
+        skipped_count:
+          type: integer
+          title: Skipped Count
+        failed_count:
+          type: integer
+          title: Failed Count
+        errors:
+          items:
+            $ref: '#/components/schemas/LiveGradeImportError'
+          type: array
+          title: Errors
+      additionalProperties: false
+      type: object
+      required:
+      - batch_id
+      - year
+      - item_id
+      - metric
+      - total_rows
+      - success_count
+      - skipped_count
+      - failed_count
+      title: GradeImportResult
+    LiveGradePreview:
+      properties:
+        preview_token:
+          type: string
+          title: Preview Token
+        year:
+          type: integer
+          title: Year
+        detected_year:
+          title: Detected Year
+          nullable: true
+          type: integer
+        detected_semester:
+          title: Detected Semester
+          nullable: true
+          type: integer
+        grade:
+          type: integer
+          title: Grade
+        class_no:
+          type: integer
+          title: Class No
+        subjects:
+          items:
+            $ref: '#/components/schemas/LiveGradeSubjectInfo'
+          type: array
+          title: Subjects
+        total_students:
+          type: integer
+          title: Total Students
+        scored_students:
+          type: integer
+          title: Scored Students
+        empty_students:
+          type: integer
+          title: Empty Students
+          default: 0
+        matched_count:
+          type: integer
+          title: Matched Count
+        unmatched_count:
+          type: integer
+          title: Unmatched Count
+        items:
+          items:
+            $ref: '#/components/schemas/LiveGradePreviewItem'
+          type: array
+          title: Items
+        unmatched:
+          items:
+            $ref: '#/components/schemas/LiveGradeUnmatchedItem'
+          type: array
+          title: Unmatched
+      additionalProperties: false
+      type: object
+      required:
+      - preview_token
+      - year
+      - grade
+      - class_no
+      - subjects
+      - total_students
+      - scored_students
+      - matched_count
+      - unmatched_count
+      - items
+      - unmatched
+      title: GradePreview
+    LiveGradePreviewItem:
+      properties:
+        student_id:
+          type: integer
+          title: Student Id
+        student_uid:
+          type: string
+          title: Student Uid
+        grade:
+          type: integer
+          title: Grade
+        class_no:
+          type: integer
+          title: Class No
+        number:
+          type: integer
+          title: Number
+        name:
+          type: string
+          title: Name
+        has_scores:
+          type: boolean
+          title: Has Scores
+        scores:
+          items:
+            $ref: '#/components/schemas/LiveGradeSubjectScore'
+          type: array
+          title: Scores
+      additionalProperties: false
+      type: object
+      required:
+      - student_id
+      - student_uid
+      - grade
+      - class_no
+      - number
+      - name
+      - has_scores
+      - scores
+      title: GradePreviewItem
+    LiveGradeSubjectInfo:
+      properties:
+        name:
+          type: string
+          title: Name
+        credits:
+          type: integer
+          title: Credits
+        has_rank_grade:
+          type: boolean
+          title: Has Rank Grade
+      additionalProperties: false
+      type: object
+      required:
+      - name
+      - credits
+      - has_rank_grade
+      title: GradeSubjectInfo
+    LiveGradeSubjectScore:
+      properties:
+        name:
+          type: string
+          title: Name
+        raw_score:
+          title: Raw Score
+          nullable: true
+          type: number
+        achievement:
+          title: Achievement
+          nullable: true
+          type: string
+        rank_grade:
+          title: Rank Grade
+          nullable: true
+          type: integer
+        rank:
+          title: Rank
+          nullable: true
+          type: integer
+        enrolled_count:
+          title: Enrolled Count
+          nullable: true
+          type: integer
+      additionalProperties: false
+      type: object
+      required:
+      - name
+      title: GradeSubjectScore
+    LiveGradeUnmatchedItem:
+      properties:
+        grade:
+          type: integer
+          title: Grade
+        class_no:
+          type: integer
+          title: Class No
+        number:
+          type: integer
+          title: Number
+        name:
+          type: string
+          title: Name
+        reason:
+          type: string
+          title: Reason
+      additionalProperties: false
+      type: object
+      required:
+      - grade
+      - class_no
+      - number
+      - name
+      - reason
+      title: GradeUnmatchedItem
+    LiveSrFormatAttendanceConfirmResult:
+      properties:
+        status:
+          type: integer
+          title: Status
+          description: HTTP 상태 코드
+          default: 200
+        code:
+          type: string
+          title: Code
+          description: 비즈니스 결과/에러 코드
+          default: SUCCESS
+        message:
+          type: string
+          title: Message
+          description: 응답 메시지
+          default: 요청이 성공적으로 처리되었습니다.
+        data:
+          description: 응답 데이터 페이로드
+          nullable: true
+          allOf:
+          - $ref: '#/components/schemas/LiveAttendanceConfirmResult'
+        metadata:
+          title: Metadata
+          description: 페이징 또는 부가 메타데이터
+          nullable: true
+          anyOf:
+          - $ref: '#/components/schemas/PartCPageMetadata'
+          - additionalProperties: true
+            type: object
+        status_code:
+          type: integer
+          title: Status Code
+          description: HTTP 상태 코드 (레거시 호환)
+          default: 200
+        success:
+          type: boolean
+          title: Success
+          description: 성공 여부
+          default: true
+        error:
+          description: 실패 시 에러 객체
+          nullable: true
+          allOf:
+          - $ref: '#/components/schemas/PartCErrorDetail'
+      type: object
+      title: SrFormat[AttendanceConfirmResult]
+    LiveSrFormatAttendancePreview:
+      properties:
+        status:
+          type: integer
+          title: Status
+          description: HTTP 상태 코드
+          default: 200
+        code:
+          type: string
+          title: Code
+          description: 비즈니스 결과/에러 코드
+          default: SUCCESS
+        message:
+          type: string
+          title: Message
+          description: 응답 메시지
+          default: 요청이 성공적으로 처리되었습니다.
+        data:
+          description: 응답 데이터 페이로드
+          nullable: true
+          allOf:
+          - $ref: '#/components/schemas/LiveAttendancePreview'
+        metadata:
+          title: Metadata
+          description: 페이징 또는 부가 메타데이터
+          nullable: true
+          anyOf:
+          - $ref: '#/components/schemas/PartCPageMetadata'
+          - additionalProperties: true
+            type: object
+        status_code:
+          type: integer
+          title: Status Code
+          description: HTTP 상태 코드 (레거시 호환)
+          default: 200
+        success:
+          type: boolean
+          title: Success
+          description: 성공 여부
+          default: true
+        error:
+          description: 실패 시 에러 객체
+          nullable: true
+          allOf:
+          - $ref: '#/components/schemas/PartCErrorDetail'
+      type: object
+      title: SrFormat[AttendancePreview]
+    LiveSrFormatGradeImportResult:
+      properties:
+        status:
+          type: integer
+          title: Status
+          description: HTTP 상태 코드
+          default: 200
+        code:
+          type: string
+          title: Code
+          description: 비즈니스 결과/에러 코드
+          default: SUCCESS
+        message:
+          type: string
+          title: Message
+          description: 응답 메시지
+          default: 요청이 성공적으로 처리되었습니다.
+        data:
+          description: 응답 데이터 페이로드
+          nullable: true
+          allOf:
+          - $ref: '#/components/schemas/LiveGradeImportResult'
+        metadata:
+          title: Metadata
+          description: 페이징 또는 부가 메타데이터
+          nullable: true
+          anyOf:
+          - $ref: '#/components/schemas/PartCPageMetadata'
+          - additionalProperties: true
+            type: object
+        status_code:
+          type: integer
+          title: Status Code
+          description: HTTP 상태 코드 (레거시 호환)
+          default: 200
+        success:
+          type: boolean
+          title: Success
+          description: 성공 여부
+          default: true
+        error:
+          description: 실패 시 에러 객체
+          nullable: true
+          allOf:
+          - $ref: '#/components/schemas/PartCErrorDetail'
+      type: object
+      title: SrFormat[GradeImportResult]
+    LiveSrFormatGradePreview:
+      properties:
+        status:
+          type: integer
+          title: Status
+          description: HTTP 상태 코드
+          default: 200
+        code:
+          type: string
+          title: Code
+          description: 비즈니스 결과/에러 코드
+          default: SUCCESS
+        message:
+          type: string
+          title: Message
+          description: 응답 메시지
+          default: 요청이 성공적으로 처리되었습니다.
+        data:
+          description: 응답 데이터 페이로드
+          nullable: true
+          allOf:
+          - $ref: '#/components/schemas/LiveGradePreview'
+        metadata:
+          title: Metadata
+          description: 페이징 또는 부가 메타데이터
+          nullable: true
+          anyOf:
+          - $ref: '#/components/schemas/PartCPageMetadata'
+          - additionalProperties: true
+            type: object
+        status_code:
+          type: integer
+          title: Status Code
+          description: HTTP 상태 코드 (레거시 호환)
+          default: 200
+        success:
+          type: boolean
+          title: Success
+          description: 성공 여부
+          default: true
+        error:
+          description: 실패 시 에러 객체
+          nullable: true
+          allOf:
+          - $ref: '#/components/schemas/PartCErrorDetail'
+      type: object
+      title: SrFormat[GradePreview]
+    LiveSrFormatlistAttendanceRecordView:
+      properties:
+        status:
+          type: integer
+          title: Status
+          description: HTTP 상태 코드
+          default: 200
+        code:
+          type: string
+          title: Code
+          description: 비즈니스 결과/에러 코드
+          default: SUCCESS
+        message:
+          type: string
+          title: Message
+          description: 응답 메시지
+          default: 요청이 성공적으로 처리되었습니다.
+        data:
+          title: Data
+          description: 응답 데이터 페이로드
+          nullable: true
+          items:
+            $ref: '#/components/schemas/LiveAttendanceRecordView'
+          type: array
+        metadata:
+          title: Metadata
+          description: 페이징 또는 부가 메타데이터
+          nullable: true
+          anyOf:
+          - $ref: '#/components/schemas/PartCPageMetadata'
+          - additionalProperties: true
+            type: object
+        status_code:
+          type: integer
+          title: Status Code
+          description: HTTP 상태 코드 (레거시 호환)
+          default: 200
+        success:
+          type: boolean
+          title: Success
+          description: 성공 여부
+          default: true
+        error:
+          description: 실패 시 에러 객체
+          nullable: true
+          allOf:
+          - $ref: '#/components/schemas/PartCErrorDetail'
+      type: object
+      title: SrFormat[list[AttendanceRecordView]]
+    LiveDeletedYear:
+      properties:
+        year:
+          type: integer
+          maximum: 9998.0
+          minimum: 1000.0
+          title: Year
+        deleted:
+          type: boolean
+          title: Deleted
+          default: true
+        deleted_at:
+          type: string
+          title: Deleted At
+      additionalProperties: false
+      type: object
+      required:
+      - year
+      - deleted_at
+      title: DeletedYear
+    LiveSrFormatDeletedYear:
+      properties:
+        status:
+          type: integer
+          title: Status
+          description: HTTP 상태 코드
+          default: 200
+        code:
+          type: string
+          title: Code
+          description: 비즈니스 결과/에러 코드
+          default: SUCCESS
+        message:
+          type: string
+          title: Message
+          description: 응답 메시지
+          default: 요청이 성공적으로 처리되었습니다.
+        data:
+          description: 응답 데이터 페이로드
+          nullable: true
+          allOf:
+          - $ref: '#/components/schemas/LiveDeletedYear'
+        metadata:
+          title: Metadata
+          description: 페이징 또는 부가 메타데이터
+          nullable: true
+          anyOf:
+          - $ref: '#/components/schemas/PartCPageMetadata'
+          - additionalProperties: true
+            type: object
+        status_code:
+          type: integer
+          title: Status Code
+          description: HTTP 상태 코드 (레거시 호환)
+          default: 200
+        success:
+          type: boolean
+          title: Success
+          description: 성공 여부
+          default: true
+        error:
+          description: 실패 시 에러 객체
+          nullable: true
+          allOf:
+          - $ref: '#/components/schemas/PartCErrorDetail'
+      type: object
+      title: SrFormat[DeletedYear]
 paths:
   /auth/login:
     post:
@@ -15455,6 +16492,43 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimitExceeded'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      tags:
+      - Part B - Certification Core
+      summary: 미사용 학년도 삭제
+      description: 운영 데이터 및 확정 진급 이력이 없는 비활성(non-ACTIVE) 복제/초안 학년도를 삭제합니다. ACTIVE·진급 확정·운영 데이터 존재 시 409 Conflict를 반환합니다.
+      security:
+      - BearerAuth: []
+      parameters:
+      - name: year
+        in: path
+        required: true
+        schema:
+          type: integer
+          maximum: 9998
+          minimum: 1000
+          title: Year
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LiveSrFormatDeletedYear'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/OptimisticLockConflict'
         '429':
           $ref: '#/components/responses/RateLimitExceeded'
         '503':
@@ -19088,5 +20162,220 @@ paths:
                 additionalProperties: true
                 type: object
                 title: Response Readiness Check Health Ready Get
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /attendance:
+    get:
+      tags:
+      - Part B - Certification Core
+      summary: 학생 출결상황 조회
+      description: 역할 범위(학생 본인, 담당 교사, 관리자)에 따라 student_attendance 레코드를 조회합니다.
+      security:
+      - BearerAuth: []
+      parameters:
+      - name: year
+        in: query
+        required: false
+        schema:
+          title: Year
+          nullable: true
+          type: integer
+          maximum: 9999
+          minimum: 1000
+      - name: semester
+        in: query
+        required: false
+        schema:
+          title: Semester
+          nullable: true
+          type: integer
+          maximum: 2
+          minimum: 1
+      - name: grade
+        in: query
+        required: false
+        schema:
+          title: Grade
+          nullable: true
+          type: integer
+          maximum: 3
+          minimum: 1
+      - name: class_no
+        in: query
+        required: false
+        schema:
+          title: Class No
+          nullable: true
+          type: integer
+          maximum: 127
+          minimum: 1
+      - name: student_id
+        in: query
+        required: false
+        schema:
+          title: Student Id
+          nullable: true
+          type: integer
+          maximum: 2147483647
+          minimum: 1
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LiveSrFormatlistAttendanceRecordView'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/OptimisticLockConflict'
+        '429':
+          $ref: '#/components/responses/RateLimitExceeded'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /attendance/neis/confirm:
+    post:
+      tags:
+      - Part B - Certification Core
+      summary: NEIS 출결상황 엑셀 확정 반영
+      description: 일회용 프리뷰 토큰을 소비하여 student_attendance에 일괄 upsert하고 선택적으로 출결 실적을 부여합니다.
+      security:
+      - BearerAuth: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LiveAttendanceConfirm'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LiveSrFormatAttendanceConfirmResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/OptimisticLockConflict'
+        '429':
+          $ref: '#/components/responses/RateLimitExceeded'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /attendance/neis/preview:
+    post:
+      tags:
+      - Part B - Certification Core
+      summary: NEIS 출결상황 엑셀 미리보기
+      description: 학교생활기록부 출결상황 XLSX를 파싱·학생 대조하고 Redis 일회용 프리뷰 토큰(900초)을 발급합니다.
+      security:
+      - BearerAuth: []
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/LiveBodypreviewneisattendanceapiv2attendanceneispreviewpost'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LiveSrFormatAttendancePreview'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/OptimisticLockConflict'
+        '429':
+          $ref: '#/components/responses/RateLimitExceeded'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /submissions/neis-grade/confirm:
+    post:
+      tags:
+      - Part B - Certification Core
+      summary: NEIS 학기말 성적 종합일람표 확정 반영
+      description: 관리자 설정 산식(RAW_AVG, RAW_WEIGHTED_AVG, SUBJECT_RAW, ACHIEVEMENT, RANK_GRADE)으로 점수를 계산하여 일괄 실적을 부여합니다.
+      security:
+      - BearerAuth: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LiveGradeImportConfirm'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LiveSrFormatGradeImportResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/OptimisticLockConflict'
+        '429':
+          $ref: '#/components/responses/RateLimitExceeded'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /submissions/neis-grade/preview:
+    post:
+      tags:
+      - Part B - Certification Core
+      summary: NEIS 학기말 성적 종합일람표 미리보기
+      description: 학기말 성적 종합일람표 XLSX의 과목/5행 학생 블록을 파싱·대조하고 Redis 일회용 프리뷰 토큰(900초)을 발급합니다.
+      security:
+      - BearerAuth: []
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/LiveBodypreviewneisgradesapiv2submissionsneisgradepreviewpost'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LiveSrFormatGradePreview'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/OptimisticLockConflict'
+        '429':
+          $ref: '#/components/responses/RateLimitExceeded'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'

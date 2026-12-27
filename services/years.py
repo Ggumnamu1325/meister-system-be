@@ -125,3 +125,79 @@ async def change_year(conn, actor, year, body, ip_address):
             (body.status, active, body.status, year_id),
         )
     return {"year": year, "status": body.status, "is_activated": active, "updated_at": now_kst_iso()}
+
+
+_DELETE_BLOCKERS: tuple[tuple[str, str, str], ...] = (
+    ("student_academic_records", "SELECT 1 FROM student_academic_records WHERE year_id=%s LIMIT 1", "학생 학적 기록"),
+    ("submissions", "SELECT 1 FROM submissions WHERE activity_year_id=%s LIMIT 1", "제출·인정 실적"),
+    (
+        "item_submissions",
+        (
+            "SELECT 1 FROM submissions s JOIN evaluation_items i ON i.item_id=s.item_id "
+            "JOIN certification_areas a ON a.area_id=i.area_id WHERE a.year_id=%s LIMIT 1"
+        ),
+        "평가 항목 연동 실적",
+    ),
+    ("submission_import_batches", "SELECT 1 FROM submission_import_batches WHERE year_id=%s LIMIT 1", "실적 일괄 등록 이력"),
+    ("merits", "SELECT 1 FROM merits WHERE year_id=%s LIMIT 1", "상벌점 기록"),
+    ("volunteer_plans", "SELECT 1 FROM volunteer_plans WHERE year_id=%s LIMIT 1", "봉사 사전 계획"),
+    ("volunteer_records", "SELECT 1 FROM volunteer_records WHERE year_id=%s LIMIT 1", "봉사활동 기록"),
+    ("volunteer_import_entries", "SELECT 1 FROM volunteer_import_entries WHERE year_id=%s LIMIT 1", "봉사 엑셀 등록 이력"),
+    ("certification_awards", "SELECT 1 FROM certification_awards WHERE year_id=%s LIMIT 1", "공식 수여 기록"),
+    (
+        "student_certification_snapshots",
+        "SELECT 1 FROM student_certification_snapshots WHERE policy_year_id=%s LIMIT 1",
+        "인증 스냅샷",
+    ),
+    ("student_attendance", "SELECT 1 FROM student_attendance WHERE year_id=%s LIMIT 1", "출결 현황 기록"),
+)
+
+
+async def delete_year(conn, actor, year, ip_address):
+    details = {"year": year, "deleted": True}
+    async with transaction(conn, actor, "DELETE_YEAR", year, ip_address, details) as cur:
+        await cur.execute("SELECT year_id,status,is_activated FROM academic_years WHERE year=%s FOR UPDATE", (year,))
+        row = await cur.fetchone()
+        if not row:
+            raise AppException(ErrorCode.NOT_FOUND)
+        if row["status"] == "ACTIVE" or bool(row["is_activated"]):
+            raise AppException(ErrorCode.CONFLICT, "활성(ACTIVE) 상태의 학년도는 삭제할 수 없습니다.")
+        year_id = row["year_id"]
+        details["previous_status"] = row["status"]
+
+        await cur.execute(
+            "SELECT batch_id FROM promotion_batches "
+            "WHERE source_year_id=%s OR (target_year_id=%s AND status='CONFIRMED') LIMIT 1 FOR SHARE",
+            (year_id, year_id),
+        )
+        if await cur.fetchone():
+            raise AppException(ErrorCode.CONFLICT, "확정된 진급 이력 또는 다른 학년도의 원본으로 참조 중이라 삭제할 수 없습니다.")
+
+        for _, query, label in _DELETE_BLOCKERS:
+            await cur.execute(query, (year_id,))
+            if await cur.fetchone():
+                raise AppException(ErrorCode.CONFLICT, f"{label}이(가) 존재하는 학년도는 삭제할 수 없습니다.")
+
+        # 복제된 기준·미확정(PREVIEW/CANCELLED) 진급 배치만 FK 안전 순서로 함께 정리합니다.
+        await cur.execute(
+            "DELETE FROM promotion_batches WHERE target_year_id=%s AND status IN ('PREVIEW','CANCELLED')",
+            (year_id,),
+        )
+        await cur.execute(
+            "DELETE sr FROM scoring_rules sr "
+            "JOIN evaluation_items i ON i.item_id=sr.item_id "
+            "JOIN certification_areas a ON a.area_id=i.area_id "
+            "WHERE a.year_id=%s",
+            (year_id,),
+        )
+        await cur.execute(
+            "DELETE i FROM evaluation_items i "
+            "JOIN certification_areas a ON a.area_id=i.area_id "
+            "WHERE a.year_id=%s",
+            (year_id,),
+        )
+        await cur.execute("DELETE FROM certification_areas WHERE year_id=%s", (year_id,))
+        await cur.execute("DELETE FROM academic_years WHERE year_id=%s", (year_id,))
+        if cur.rowcount != 1:
+            raise AppException(ErrorCode.NOT_FOUND)
+    return {"year": year, "deleted": True, "deleted_at": now_kst_iso()}

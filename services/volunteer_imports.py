@@ -14,7 +14,7 @@ from core.authorization import authenticate_bearer_token
 from core.exceptions import AppException, ErrorCode
 from core.security import consume_one_time_key
 from core.storage import delete_upload_files_safely, validate_file_path_under_root
-from schemas.volunteer_imports import ImportPreview, ImportResult, ImportRow
+from schemas.volunteer_imports import ImportPreview, ImportResult, ImportRow, NeisVolunteerRow
 from services.partc_scope import academic_year
 from services.volunteer_access import lock_actor
 from services.volunteer_audit import audit_plan
@@ -32,6 +32,29 @@ def fingerprint(item, sid, source):
 
 
 def award_row(item, sid, year):
+    if isinstance(item, NeisVolunteerRow):
+        semester = semester_for(item.activity_date, year["year"])
+        semester_for(item.start_date, year["year"])
+        special_reason = (
+            f"NEIS 공식 기간({item.start_date.isoformat()}~{item.activity_date.isoformat()})"
+            if item.is_range
+            else None
+        )
+        return {
+            "student_id": sid,
+            "year_id": year["year_id"],
+            "semester": semester,
+            "title": item.title,
+            "location_type": item.location_type,
+            "category": "GENERAL",
+            "organization": item.organization,
+            "activity_date": item.activity_date,
+            "approved_hours": item.approved_hours,
+            "activity_content": item.activity_content,
+            "verified_is_holiday": False,
+            "verified_has_no_classes": False,
+            "verified_special_reason": special_reason,
+        }
     return {
         **item.model_dump(),
         "student_id": sid,
@@ -41,6 +64,12 @@ def award_row(item, sid, year):
         "category": "GENERAL",
         "activity_content": "공식 봉사 교환 파일 등록",
     }
+
+
+def _validate_range_hours(item: NeisVolunteerRow) -> None:
+    span_days = (item.activity_date - item.start_date).days + 1
+    if span_days < 1 or item.approved_hours > span_days * Decimal(8):
+        raise AppException(ErrorCode.VOLUNTEER_DAILY_LIMIT_EXCEEDED)
 
 
 async def require_import_permission(conn, actor):
@@ -77,6 +106,26 @@ async def match_student(conn, uid, year_id):
     return row["student_id"]
 
 
+async def match_neis_student(conn, grade, class_no, number, name, year_id):
+    async with conn.cursor(cursor=DictCursor) as cur:
+        await cur.execute(
+            """SELECT s.student_id FROM students s JOIN users u ON u.uuid=s.uuid
+            JOIN student_academic_records sar ON sar.student_id=s.student_id
+            WHERE sar.year_id=%s AND sar.grade=%s AND sar.`class`=%s AND sar.number=%s AND s.name=%s
+              AND COALESCE(s.is_deleted,FALSE)=FALSE
+              AND (s.retention_until IS NULL OR s.retention_until>=DATE(UTC_TIMESTAMP() + INTERVAL 9 HOUR))
+              AND u.is_deleted=FALSE AND u.role=0 AND s.enrollment_status IN ('ENROLLED','RETAINED')
+              AND sar.record_status IN ('ACTIVE','RETAINED','TRANSFERRED_IN')""",
+            (year_id, grade, class_no, number, name),
+        )
+        rows = await cur.fetchall()
+    if not rows:
+        raise AppException(ErrorCode.NOT_FOUND)
+    if len(rows) > 1:
+        raise AppException(ErrorCode.CONFLICT)
+    return rows[0]["student_id"]
+
+
 async def preview(database, actor, file, source, redis, *, request=None):
     if actor.role not in {"teacher", "admin"}:
         raise AppException(ErrorCode.FORBIDDEN)
@@ -108,7 +157,13 @@ async def preview(database, actor, file, source, redis, *, request=None):
             await require_import_permission(conn, actor)
             for rownum, item in items:
                 try:
-                    sid = await match_student(conn, item.student_uid, year["year_id"])
+                    is_neis = isinstance(item, NeisVolunteerRow)
+                    if is_neis:
+                        sid = await match_neis_student(
+                            conn, item.grade, item.class_no, item.number, item.name, year["year_id"]
+                        )
+                    else:
+                        sid = await match_student(conn, item.student_uid, year["year_id"])
                     row = award_row(item, sid, year)
                     digest = fingerprint(item, sid, source_db)
                     async with conn.cursor(cursor=DictCursor) as cur:
@@ -118,20 +173,30 @@ async def preview(database, actor, file, source, redis, *, request=None):
                         duplicate = await cur.fetchone()
                     if duplicate or digest in seen:
                         raise AppException(ErrorCode.CONFLICT)
-                    daily_key = (sid, item.activity_date)
-                    await validate_reviewed_record_budget(
-                        conn,
-                        actor,
-                        row,
-                        approved_hours=item.approved_hours,
-                        verified_is_holiday=item.verified_is_holiday,
-                        verified_has_no_classes=item.verified_has_no_classes,
-                        verified_special_reason=item.verified_special_reason,
-                        pending_daily_hours=daily_hours[daily_key],
-                    )
-                    daily_hours[daily_key] += item.approved_hours
+                    if is_neis and item.is_range:
+                        _validate_range_hours(item)
+                    else:
+                        daily_key = (sid, item.activity_date)
+                        await validate_reviewed_record_budget(
+                            conn,
+                            actor,
+                            row,
+                            approved_hours=item.approved_hours,
+                            verified_is_holiday=row.get("verified_is_holiday", False),
+                            verified_has_no_classes=row.get("verified_has_no_classes", False),
+                            verified_special_reason=row.get("verified_special_reason"),
+                            pending_daily_hours=daily_hours[daily_key],
+                        )
+                        daily_hours[daily_key] += item.approved_hours
                     seen.add(digest)
-                    accepted.append({"row": rownum, "student_id": sid, "item": item.model_dump(mode="json")})
+                    accepted.append(
+                        {
+                            "row": rownum,
+                            "student_id": sid,
+                            "kind": "NEIS_SCHOOL_RECORD" if is_neis else "STANDARD",
+                            "item": item.model_dump(mode="json"),
+                        }
+                    )
                 except AppException as exc:
                     errors.append({"row": rownum, "reason": exc.error_code.value})
             await audit_plan(
@@ -185,20 +250,30 @@ async def confirm(conn, actor, payload, redis, *, request=None):
         for sid in sorted({r["student_id"] for r in items}):
             await lock_eligible_target(conn, actor, sid, year["year_id"], disciplinary=False, request=request)
         for entry in items:
-            item = ImportRow.model_validate(entry["item"])
-            sid = await match_student(conn, item.student_uid, year["year_id"])
+            is_neis = entry.get("kind") == "NEIS_SCHOOL_RECORD"
+            if is_neis:
+                item = NeisVolunteerRow.model_validate(entry["item"])
+                sid = await match_neis_student(
+                    conn, item.grade, item.class_no, item.number, item.name, year["year_id"]
+                )
+            else:
+                item = ImportRow.model_validate(entry["item"])
+                sid = await match_student(conn, item.student_uid, year["year_id"])
             if sid != entry["student_id"]:
                 raise AppException(ErrorCode.CONFLICT)
             row = award_row(item, sid, year)
-            await validate_reviewed_record_budget(
-                conn,
-                actor,
-                row,
-                approved_hours=item.approved_hours,
-                verified_is_holiday=item.verified_is_holiday,
-                verified_has_no_classes=item.verified_has_no_classes,
-                verified_special_reason=item.verified_special_reason,
-            )
+            if is_neis and item.is_range:
+                _validate_range_hours(item)
+            else:
+                await validate_reviewed_record_budget(
+                    conn,
+                    actor,
+                    row,
+                    approved_hours=item.approved_hours,
+                    verified_is_holiday=row.get("verified_is_holiday", False),
+                    verified_has_no_classes=row.get("verified_has_no_classes", False),
+                    verified_special_reason=row.get("verified_special_reason"),
+                )
             try:
                 # UNIQUE 예약부터 원장/감사/알림까지 같은 DB 트랜잭션에 묶습니다.
                 async with conn.cursor(cursor=DictCursor) as cur:
