@@ -23,12 +23,48 @@ class NeisSync(StrictBaseModel):
     year: Year
     grade: Grade
     class_no: ClassNumber | None = None
+    dry_run: StrictBool = False
     roster_base64: str | None = Field(
         default=None,
         min_length=4,
         max_length=2000000,
         description="학교 제공 XLSX의 Base64 문자열. 생략하면 해당 학년도 서버 명렬을 사용하며 원본이 없으면 503을 반환합니다.",
     )
+
+
+NeisDiffStatus = Literal["NEW", "CHANGED", "MISMATCH", "UNCHANGED"]
+
+
+class NeisPreviewItem(StrictBaseModel):
+    student_uid: str
+    id: str
+    name: str
+    grade: int
+    class_no: int
+    number: int
+    status: NeisDiffStatus
+    current_grade: int | None = None
+    current_class_no: int | None = None
+    current_number: int | None = None
+    current_name: str | None = None
+    reason: str | None = None
+
+
+class NeisPreviewSummary(StrictBaseModel):
+    total: int
+    new_count: int
+    changed_count: int
+    mismatch_count: int
+    unchanged_count: int
+
+
+class NeisPreview(StrictBaseModel):
+    year: int
+    grade: int
+    class_no: int | None = None
+    roster_source: Literal["UPLOAD", "INBOX", "DB_ONLY"]
+    summary: NeisPreviewSummary
+    items: list[NeisPreviewItem]
 
 
 class SchoolInfo(StrictBaseModel):
@@ -53,6 +89,9 @@ class Synced(StrictBaseModel):
     synced_count: int
     updated_students: int
     new_students: int
+    dry_run: bool = False
+    summary: NeisPreviewSummary | None = None
+    items: list[NeisPreviewItem] | None = None
 
 
 class RecordFile(StrictBaseModel):

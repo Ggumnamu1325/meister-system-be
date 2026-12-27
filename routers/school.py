@@ -7,7 +7,7 @@ from core.database import get_redis
 from core.security import get_client_ip
 from schemas import school as views
 from schemas.common import SrFormat
-from schemas.school import Format, Grade, NeisSync, Recalculate
+from schemas.school import ClassNumber, Format, Grade, NeisSync, Recalculate
 from schemas.years import Year
 from services import neis, school_exports, school_stats
 from services.operations import (
@@ -50,13 +50,28 @@ async def school_classes(
     return SrFormat.ok(data=rows, message="나이스 학급 목록을 조회했습니다.")
 
 
+@router.get("/neis/classes/{grade}/{class_no}/preview")
+async def preview_class_students(
+    request: Request,
+    grade: Grade,
+    class_no: ClassNumber,
+    year: Year | None = None,
+    actor: Actor = Depends(require_manager),
+    redis: Any = Depends(get_redis),
+) -> SrFormat[views.NeisPreview]:
+    await throttle(request, actor, redis, 30)
+    data = await neis.preview_class_students(actor, get_client_ip(request), year, grade, class_no)
+    return SrFormat.ok(data=data, message="나이스 학급 명렬 비교 결과를 조회했습니다.")
+
+
 @router.post("/neis/sync-students")
 async def sync_students(
     request: Request, body: NeisSync, actor: Actor = Depends(require_manager), redis: Any = Depends(get_redis)
 ) -> SrFormat[views.Synced]:
     await throttle(request, actor, redis, 3)
     data = await neis.sync_students(actor, get_client_ip(request), body, redis=redis, request=request)
-    return SrFormat.ok(data=data, message="학생 명렬을 동기화했습니다.")
+    msg = "학생 명렬 동기화 미리보기를 완료했습니다." if body.dry_run else "학생 명렬을 동기화했습니다."
+    return SrFormat.ok(data=data, message=msg)
 
 
 @router.get("/neis/export-record")
