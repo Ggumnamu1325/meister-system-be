@@ -464,7 +464,7 @@ CREATE TABLE volunteer_criteria
  assistant_semester_cap_hours DECIMAL(5,2) NOT NULL DEFAULT 20.00,
  CONSTRAINT fk_volunteer_criteria_year FOREIGN KEY(year_id) REFERENCES academic_years(year_id) ON DELETE CASCADE,
  CONSTRAINT ck_volunteer_criteria_bounds CHECK (
- graduation_goal_hours=85 AND weekday_daily_cap_hours>0 AND weekday_daily_cap_hours<=2
+ graduation_goal_hours>0 AND graduation_goal_hours<=999.5 AND weekday_daily_cap_hours>0 AND weekday_daily_cap_hours<=2
  AND weekday_max_special_cap_hours>=weekday_daily_cap_hours AND weekday_max_special_cap_hours<=8
  AND holiday_daily_cap_hours>=weekday_daily_cap_hours AND holiday_daily_cap_hours<=8
  AND assistant_semester_cap_hours>0 AND assistant_semester_cap_hours<=20)

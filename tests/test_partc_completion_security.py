@@ -110,7 +110,9 @@ def test_excel_multipart_uses_only_the_upload_body_limit():
         (PointUpdate, {"version": True, "reason": "사유"}),
         (RuleUpdate, {"type": None}),
         (RuleCreate, {"code": "DM-1", "name": "test", "type": "DEMERIT", "points": "NaN"}),
-        (CriteriaUpdate, {"year": 2035, "total_target_hours": 84}),
+        (CriteriaUpdate, {"year": 2035, "total_target_hours": 0}),
+        (CriteriaUpdate, {"year": 2035, "total_target_hours": -1}),
+        (CriteriaUpdate, {"year": 2035, "total_target_hours": 1000}),
         (CriteriaUpdate, {"year": 2035, "weekday_max_hours": 3}),
         (CriteriaUpdate, {"year": 2035, "holiday_max_hours": 9}),
         (CriteriaUpdate, {"year": 2035, "semester_assistant_max_hours": 21}),
@@ -120,6 +122,12 @@ def test_excel_multipart_uses_only_the_upload_body_limit():
 def test_strict_contract_blocks_mass_assignment_null_nan_and_weakened_limits(model, payload):
     with pytest.raises(ValidationError):
         model.model_validate(payload)
+
+
+def test_criteria_allows_configurable_goal_hours():
+    assert CriteriaUpdate(year=2035).total_target_hours == 85
+    assert CriteriaUpdate(year=2035, total_target_hours=60).total_target_hours == 60
+    assert CriteriaUpdate(year=2035, total_target_hours="100.5").total_target_hours == 100.5
 
 
 def test_point_patch_schema_allows_omission_and_rejects_explicit_null():
